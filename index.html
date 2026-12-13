@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09080d">
+  <title>Bang Bros</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">B</span><span>BANG <b>BROS</b></span></div>
+      <button class="icon-btn" id="header-search" aria-label="Qidiruv"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg></button>
+    </header>
+
+    <main>
+      <section class="hero" id="home-hero">
+        <div class="hero-copy"><span class="eyebrow">BANG BROS STREAMING</span><h1>Yangi videolar<br><em>shu yerda.</em></h1><p>So‘nggi qo‘shilgan videolarni bir joyda toping.</p></div>
+        <div class="hero-orb orb-one"></div><div class="hero-orb orb-two"></div>
+      </section>
+
+      <section class="search-panel hidden" id="search-panel">
+        <label class="search-box"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input id="search-input" type="search" placeholder="Video nomini qidiring..." autocomplete="off"><button id="clear-search" aria-label="Tozalash">×</button></label>
+      </section>
+
+      <section class="section-head"><div><span class="eyebrow">KATALOG</span><h2 id="section-title">Yangi qo‘shilganlar</h2></div><span class="count-pill" id="video-count">—</span></section>
+      <section class="video-list" id="video-list"><div class="loading"><span class="spinner"></span>Yuklanmoqda...</div></section>
+      <button class="load-more hidden" id="load-more">Yana yuklash</button>
+
+      <section class="page hidden" id="vip-page">
+        <div class="vip-banner"><div class="crown">♛</div><span class="eyebrow">BANG BROS MEMBERSHIP</span><h2>VIP imkoniyatlari</h2><p>To‘liq videolar va barcha mavjud sifatlar botdagi VIP obunasi orqali ochiladi.</p><button class="primary-btn" id="open-vip-bot">VIP olish uchun botga o‘tish <span>↗</span></button></div>
+        <div class="info-card"><span class="info-icon">✦</span><div><b>Obuna bot orqali boshqariladi</b><p>Balans, tariflar va to‘lovlar mavjud bot tizimida saqlanadi.</p></div></div>
+      </section>
+
+      <section class="page hidden" id="profile-page">
+        <div class="profile-card"><div class="avatar" id="avatar">B</div><div><span class="eyebrow">FOYDALANUVCHI</span><h2 id="profile-name">Yuklanmoqda</h2><p id="profile-username">Telegram hisobingiz</p></div></div>
+        <div class="stats-grid"><div class="stat-card"><span>Balans</span><b id="profile-balance">—</b><small>so‘m</small></div><div class="stat-card"><span>VIP holati</span><b id="profile-vip">—</b><small id="profile-expiry"> </small></div><div class="stat-card"><span>Do‘stlar</span><b id="profile-referrals">—</b><small>taklif qilingan</small></div><div class="stat-card"><span>Referral balans</span><b id="profile-ref-balance">—</b><small>so‘m</small></div></div>
+        <button class="secondary-btn" id="open-cabinet-bot">Kabinetni botda ochish <span>↗</span></button>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Asosiy navigatsiya">
+      <button class="nav-item active" data-page="home"><span class="nav-icon"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg></span><span>Bosh sahifa</span></button>
+      <button class="nav-item" data-page="search"><span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg></span><span>Qidiruv</span></button>
+      <button class="nav-item" data-page="vip"><span class="nav-icon"><svg viewBox="0 0 24 24"><path d="m3 8 5 4 4-8 4 8 5-4-2 12H5z"/></svg></span><span>VIP</span></button>
+      <button class="nav-item" data-page="profile"><span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span><span>Kabinet</span></button>
+    </nav>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
