@@ -134,6 +134,13 @@ async def edit_admin_link(m, state, db):
     await show_prompt(m, state, f"Hozirgi admin havolasi: {await db.setting('admin_link')}\nYangisini yuboring!", kb.back_kb("amenu:settings"))
 
 
+async def edit_banner(m, state, db):
+    if not await require(m, db, "edit"):
+        return
+    await state.set_state(Settings.banner)
+    await show_prompt(m, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
+
+
 async def start_add_video(m, state, db):
     await state.set_state(AddVideo.cover)
     await show_prompt(m, state, "Post uchun rasm jo‘nating!", kb.back_kb("amenu:desk"))
@@ -440,13 +447,6 @@ async def delete_confirm(c: types.CallbackQuery, state: FSMContext, db: Database
 
 
 # ===================================================================== SOZLAMALAR
-
-
-async def edit_banner(m, state, db):
-    if not await require(m, db, "edit"):
-        return
-    await state.set_state(Settings.banner)
-    await show_prompt(m, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
 
 
 @router.message(Settings.banner, F.photo)
