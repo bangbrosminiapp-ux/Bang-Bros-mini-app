@@ -50,6 +50,7 @@ def settings():
     return _menu([[("Kanallar", "amenu:channels"), ("Foydalanuvchilar", "amenu:users")],
                   [("Karta edit", "amenu:card"), ("VIP edit", "amenu:vip"), ("Info edit", "amenu:info")],
                   [("Referral edit", "amenu:referral"), ("Admin link edit", "amenu:adminlink")],
+                  [("Banner edit", "amenu:banner")],
                   [("Orqaga", "amenu:home")]])
 
 

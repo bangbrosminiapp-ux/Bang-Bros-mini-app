@@ -10,8 +10,10 @@ import os
 import time
 from urllib.parse import parse_qsl
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
+from aiogram.types import BufferedInputFile
+from config import ADMIN_ID, MIN_TOPUP, MAX_TOPUP, MAX_PENDING_TOPUPS
 
 from access import subscribed
 from timeutil import fmt_local, parse
@@ -181,6 +183,113 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         except Exception as exc:
             log.warning("Video cover yuklab olinmadi (%s): %s", video_id, exc)
             raise HTTPException(status_code=502, detail="Muqovani yuklab bo'lmadi.") from None
+
+    @app.get("/api/banner")
+    async def banner(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        file_id = await db.setting("miniapp_banner_file_id")
+        if not file_id:
+            raise HTTPException(status_code=404, detail="Banner hali qo‘yilmagan.")
+        try:
+            buf = io.BytesIO()
+            await bot.download(file_id, destination=buf)
+            return Response(content=buf.getvalue(), media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=300"})
+        except Exception:
+            log.exception("Mini App bannerini yuklashda xato")
+            raise HTTPException(status_code=502, detail="Banner yuklanmadi.")
+
+    @app.get("/api/payment-info")
+    async def payment_info(auth=Depends(current_user)):
+        identity, user = auth
+        await require_subscription(identity["id"])
+        return {
+            "card": (await db.setting("card") or "").strip(),
+            "min_topup": MIN_TOPUP,
+            "max_topup": MAX_TOPUP,
+            "balance": int(user["balance"] or 0) + int(user["referral_balance"] or 0),
+        }
+
+    @app.post("/api/topups")
+    async def create_mini_topup(amount: int = Form(...), receipt: UploadFile = File(...),
+                                auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        if amount < MIN_TOPUP or amount > MAX_TOPUP:
+            raise HTTPException(status_code=400, detail=f"Summa {MIN_TOPUP:,}–{MAX_TOPUP:,} so‘m oralig‘ida bo‘lishi kerak.")
+        if await db.pending_count(identity["id"]) >= MAX_PENDING_TOPUPS:
+            raise HTTPException(status_code=429, detail="Sizda ko‘rib chiqilayotgan to‘lovlar juda ko‘p.")
+        if receipt.content_type not in ("image/jpeg", "image/png", "image/webp"):
+            raise HTTPException(status_code=400, detail="Chek rasmini JPG, PNG yoki WEBP ko‘rinishida yuboring.")
+        raw = await receipt.read()
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Rasm bo‘sh yoki 8 MB dan katta.")
+        from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+        uploaded = await bot.send_photo(ADMIN_ID, BufferedInputFile(raw, filename="receipt.jpg"),
+                                        caption="Mini App cheki qabul qilindi. So‘rov tayyorlanmoqda...")
+        photo = uploaded.photo[-1]
+        duplicate = await db.receipt_seen(photo.file_unique_id)
+        rid = await db.create_topup(identity["id"], amount, photo.file_id, photo.file_unique_id)
+        u = await db.user(identity["id"])
+        caption = (f"Hisobni to‘ldirish so‘rovi (Mini App)\\n\\nIsmi: {u['name']}\\n"
+                   f"User: @{u['username'] or 'mavjud emas'}\\nID: {identity['id']}\\nSumma: {amount:,} so‘m")
+        if duplicate:
+            caption += "\\n\\n⚠️ Bu chek rasmi avval ham yuborilgan!"
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Tasdiqlash", callback_data=f"topupok:{rid}"),
+            InlineKeyboardButton(text="Rad etish", callback_data=f"topupno:{rid}")]])
+        await bot.edit_message_caption(chat_id=ADMIN_ID, message_id=uploaded.message_id,
+                                       caption=caption, reply_markup=markup)
+        admin_ids = set()
+        try:
+            admin_ids.update(db.admins_with_permission("payments"))
+        except Exception:
+            pass
+        for admin_id in admin_ids - {ADMIN_ID}:
+            try:
+                await bot.send_photo(admin_id, photo.file_id, caption=caption, reply_markup=markup,
+                                     protect_content=True)
+            except Exception:
+                log.exception("Mini App chekini adminga yuborib bo‘lmadi: %s", admin_id)
+        return {"ok": True, "message": "Chek adminga yuborildi. Tasdiqlanishini kuting."}
+
+    @app.get("/api/vip")
+    async def vip_options(auth=Depends(current_user)):
+        identity, user = auth
+        await require_subscription(identity["id"])
+        active = await db.vip(identity["id"])
+        return {"active": active, "balance": int(user["balance"] or 0) + int(user["referral_balance"] or 0),
+                "plans": [{"days": d, "title": title, "price": int(await db.setting(f"vip_{d}") or 0)}
+                          for d, title in [(1, "1 kunlik"), (7, "1 haftalik"), (30, "1 oylik")]]}
+
+    @app.post("/api/vip/purchase")
+    async def purchase_vip(payload: dict, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        try:
+            days = int(payload.get("days"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="VIP tarifi noto‘g‘ri.")
+        if days not in (1, 7, 30):
+            raise HTTPException(status_code=400, detail="VIP tarifi topilmadi.")
+        price = int(await db.setting(f"vip_{days}") or 0)
+        expiry = await db.purchase_vip(identity["id"], days, price)
+        if not expiry:
+            raise HTTPException(status_code=400, detail="Balans yetarli emas.")
+        return {"ok": True, "message": "VIP obuna faollashtirildi.",
+                "vip_until": fmt_local(expiry)}
+
+    @app.get("/api/help")
+    async def help_info(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        url = (await db.setting("admin_link") or "").strip()
+        if url.startswith("@"):
+            url = "https://t.me/" + url[1:]
+        elif url.startswith("t.me/"):
+            url = "https://" + url
+        return {"url": url if url.startswith(("https://", "http://", "tg://")) else ""}
 
     app.mount("/", StaticFiles(directory=web_dir, html=True), name="miniapp")
     return app

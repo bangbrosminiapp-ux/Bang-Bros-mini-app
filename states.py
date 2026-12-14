@@ -26,6 +26,7 @@ class Settings(StatesGroup):
     info = State()
     referral = State()
     admin_link = State()
+    banner = State()
     mandatory_channel = State()
     special_channel = State()
 

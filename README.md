@@ -32,7 +32,7 @@ Arxivni ochib, `Bang_Bros_Bot` ichidagi fayllarni (papkalarni ham) GitHub reposi
 - Majburiy kanallarga obuna tekshirish va join-request kuzatish
 - Maxsus kanalga video postlari, like/dislike, video deep-link
 - Teaser, sifatlar, VIP nazorati, foydalanuvchi bo‘yicha yagona ko‘rish hisoblagichi
-- Telegram Mini App: streaming katalog, qidiruv, kabinet va VIP sahifasi; videolar Telegram bot deep-link orqali ochiladi
+- Telegram Mini App: Bosh sahifa, Hisobni to‘ldirish, VIP sotib olish, Yordam va Profil; video kartalari muqova rasmlari bilan, videolar Telegram bot deep-link orqali ochiladi
 - Balans, chek yuborish, admin tasdiqlashi/rad etishi, VIP tariflari
 - Referral (alohida referral balans, faqat VIP uchun)
 - Admin panel, foydalanuvchi boshqaruvi, admin huquqlari, reklama va Gift
@@ -54,7 +54,7 @@ middlewares.py     takroriy bosishdan himoya
 timeutil.py        vaqt (UTC/Toshkent)
 keyboards.py, states.py, backup.py
 webapp.py          FastAPI API va Telegram initData imzosini tekshirish
-webapp/            Mini App HTML/CSS/JS interfeysi
+webapp/            Mini App HTML/CSS/JS interfeysi va logo.png
 handlers/
   user.py          foydalanuvchi bo‘limi
   admin.py         admin paneli
@@ -68,3 +68,4 @@ tests/test_db.py   baza testlari
 pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
+\n## Mini App yangilanishi\n`MINI_APP_URL` qiymatiga Railway Web servisining HTTPS domenini kiriting: `https://web-production-6450787f.up.railway.app`. Admin paneli → Sozlamalar → Banner edit orqali bosh sahifa bannerini rasm ko‘rinishida yangilash mumkin. To‘lov cheklari Mini App orqali yuboriladi va avvalgi admin tasdiqlash oqimiga tushadi.\n
