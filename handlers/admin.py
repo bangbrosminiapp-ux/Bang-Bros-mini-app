@@ -148,7 +148,7 @@ MENU_ACTIONS = {
     "Ish stoli": open_desk, "Sozlamalar": open_settings, "Bosh menyu": back_home, "Statistika": show_stats,
     "Kanallar": open_channels, "Foydalanuvchilar": open_users,
     "Karta edit": edit_card, "VIP edit": edit_vip, "Info edit": edit_info,
-    "Referral edit": edit_referral, "Admin link edit": edit_admin_link,
+    "Referral edit": edit_referral, "Admin link edit": edit_admin_link, "Banner edit": edit_banner,
     "Video qo‘shish": start_add_video, "Video o‘chirish": start_delete_video,
     "Reklama jo‘natish": ads.start_broadcast, "Gift o‘tkazish": ads.start_gift,
 }
@@ -163,7 +163,7 @@ async def on_menu(c: types.CallbackQuery, state: FSMContext, db: Database):
     actions = {
         "desk": open_desk, "settings": open_settings, "home": back_home, "stats": show_stats,
         "channels": open_channels, "users": open_users, "card": edit_card, "vip": edit_vip,
-        "info": edit_info, "referral": edit_referral, "adminlink": edit_admin_link,
+        "info": edit_info, "referral": edit_referral, "adminlink": edit_admin_link, "banner": edit_banner,
         "addvideo": start_add_video, "delvideo": start_delete_video,
         "broadcast": ads.start_broadcast, "gift": ads.start_gift,
     }
@@ -440,6 +440,29 @@ async def delete_confirm(c: types.CallbackQuery, state: FSMContext, db: Database
 
 
 # ===================================================================== SOZLAMALAR
+
+
+async def edit_banner(m, state, db):
+    if not await require(m, db, "edit"):
+        return
+    await state.set_state(Settings.banner)
+    await show_prompt(m, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
+
+
+@router.message(Settings.banner, F.photo)
+async def banner_save(m: types.Message, state: FSMContext, db: Database):
+    if not await require(m, db, "edit"):
+        return
+    await db.set_setting("miniapp_banner_file_id", m.photo[-1].file_id)
+    await delete_quietly(m)
+    await finish_prompt(m, state, "Banner muvaffaqiyatli qo‘shildi.", kb.settings())
+
+
+@router.message(Settings.banner)
+async def banner_wrong_type(m: types.Message, state: FSMContext):
+    await show_prompt(m, state, "Iltimos, bannerni rasm ko‘rinishida jo‘nating!", kb.back_kb("amenu:settings"))
+
+
 @router.message(Settings.card)
 async def card_save(m: types.Message, state: FSMContext, db: Database):
     if not await require(m, db, "edit"):
