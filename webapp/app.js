@@ -1,82 +1,27 @@
 (() => {
-  const tg = window.Telegram?.WebApp;
-  tg?.ready(); tg?.expand();
-  try { tg?.setHeaderColor('#09080d'); tg?.setBackgroundColor('#09080d'); } catch (_) {}
-  const initData = tg?.initData || '';
-  const $ = (id) => document.getElementById(id);
-  const state = { page: 'home', query: '', offset: 0, total: 0, loading: false, botUsername: '', me: null };
-  const fmt = (n) => new Intl.NumberFormat('uz-UZ').format(Number(n || 0));
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  function toast(message) { const el=$('toast'); el.textContent=message; el.classList.add('show'); clearTimeout(toast.timer); toast.timer=setTimeout(()=>el.classList.remove('show'),2600); }
-  async function api(path) {
-    const response = await fetch(path, {headers: {'Authorization': `tma ${initData}`}});
-    const data = await response.json().catch(()=>({detail:'Server javobini o‘qib bo‘lmadi.'}));
-    if (!response.ok) { const err = new Error(typeof data.detail === 'string' ? data.detail : data.detail?.message || 'Xatolik yuz berdi.'); err.data=data.detail; throw err; }
-    return data;
-  }
-  function openBot(start='') {
-    const username = state.botUsername || state.me?.bot_username;
-    if (!username) return toast('Bot havolasi hozircha mavjud emas.');
-    const url = `https://t.me/${username}${start ? `?start=${encodeURIComponent(start)}` : ''}`;
-    if (tg?.openTelegramLink) tg.openTelegramLink(url); else window.location.href=url;
-  }
-  function showSubscription(err) {
-    const detail=err.data || {}; const channels=detail.channels || [];
-    $('video-list').innerHTML=`<div class="subscription-box"><h3>Avval kanalga a’zo bo‘ling</h3><p>${esc(detail.message || err.message)}</p>${channels.map(c=>c.url?`<a class="subscription-link" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)} ↗</a>`:`<div class="subscription-link">${esc(c.title)}</div>`).join('')}<button class="primary-btn" id="check-subscription">A’zolikni tekshirish</button></div>`;
-    $('check-subscription')?.addEventListener('click', async()=>{ try { await loadMe(); await loadVideos(true); } catch(e) { showError(e); } });
-  }
-  function showError(err) { if (err.data?.code==='SUBSCRIPTION_REQUIRED') return showSubscription(err); $('video-list').innerHTML=`<div class="empty">${esc(err.message || 'Xatolik yuz berdi.')}</div>`; }
-  async function loadMe() {
-    const me=await api('/api/me'); state.me=me; state.botUsername=me.bot_username || state.botUsername;
-    $('profile-name').textContent=me.name || 'Foydalanuvchi'; $('profile-username').textContent=me.username ? '@'+me.username : 'Telegram foydalanuvchisi';
-    $('avatar').textContent=(me.name || 'B').trim().charAt(0).toUpperCase();
-    $('profile-balance').textContent=fmt(me.balance); $('profile-ref-balance').textContent=fmt(me.referral_balance);
-    $('profile-vip').textContent=me.vip_active?'Faol':'Faol emas'; $('profile-vip').style.color=me.vip_active?'#a7e45b':'#b7afc1';
-    $('profile-expiry').textContent=me.vip_active?`Tugash vaqti: ${me.vip_until}`:'VIP obuna mavjud emas';
-    $('profile-referrals').textContent=fmt(me.referrals);
-    return me;
-  }
-  function card(v) {
-    const cover=v.has_cover?`<img loading="lazy" src="/api/videos/${v.id}/cover" alt="Video muqovasi" onerror="this.remove()">`:'';
-    const date=v.created_at ? new Date(v.created_at.replace(' ','T')+'Z').toLocaleDateString('uz-UZ') : 'Yangi';
-    return `<article class="video-card" data-video="${v.id}"><div class="cover-wrap"><div class="cover-placeholder"></div>${cover}<span class="vip-tag">${v.quality_count>0?'VIP VIDEO':'VIDEO'}</span><span class="play-chip"><svg viewBox="0 0 24 24"><path d="M7 4.5v15L19 12z"/></svg></span></div><div class="video-info"><h3 class="video-title">${esc(v.title)}</h3><div class="video-meta"><span class="meta-item">◉ ${fmt(v.views)} ko‘rish</span><span class="meta-dot"></span><span class="meta-item">♥ ${fmt(v.likes)}</span><span class="meta-dot"></span><span class="meta-item">${esc(date)}</span></div></div></article>`;
-  }
-  async function loadVideos(reset=false) {
-    if(state.loading) return; state.loading=true;
-    if(reset){state.offset=0;$('video-list').innerHTML='<div class="loading"><span class="spinner"></span>Yuklanmoqda...</div>';}
-    try {
-      const data=await api(`/api/videos?q=${encodeURIComponent(state.query)}&limit=20&offset=${state.offset}`);
-      state.total=data.total; $('video-count').textContent=fmt(data.total)+' ta';
-      if(reset) $('video-list').innerHTML='';
-      if(!data.items.length && state.offset===0) $('video-list').innerHTML='<div class="empty">Hozircha videolar mavjud emas.</div>';
-      else $('video-list').insertAdjacentHTML('beforeend',data.items.map(card).join(''));
-      state.offset+=data.items.length; $('load-more').classList.toggle('hidden',state.offset>=state.total || !data.items.length);
-    } catch(err) { showError(err); }
-    finally {state.loading=false;}
-  }
-  function setPage(page) {
-    state.page=page;
-    document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
-    $('home-hero').classList.toggle('hidden',page!=='home');
-    $('search-panel').classList.toggle('hidden',page!=='search');
-    $('section-title').parentElement.parentElement.classList.toggle('hidden',page==='vip'||page==='profile');
-    $('video-list').classList.toggle('hidden',page==='vip'||page==='profile'); $('load-more').classList.toggle('hidden',page!=='home'&&page!=='search');
-    $('vip-page').classList.toggle('hidden',page!=='vip'); $('profile-page').classList.toggle('hidden',page!=='profile');
-    if(page==='search'){ $('search-input').focus(); $('section-title').textContent='Qidiruv natijalari'; }
-    if(page==='home'){ $('section-title').textContent='Yangi qo‘shilganlar'; state.query=''; $('search-input').value=''; loadVideos(true); }
-    if(page==='profile') loadMe().catch(showError);
-  }
-  document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>setPage(b.dataset.page)));
-  $('header-search').addEventListener('click',()=>setPage('search'));
-  $('search-input').addEventListener('input',()=>{clearTimeout(window.searchTimer);window.searchTimer=setTimeout(()=>{state.query=$('search-input').value.trim();loadVideos(true);},280);});
-  $('clear-search').addEventListener('click',()=>{$('search-input').value='';state.query='';loadVideos(true);});
-  $('load-more').addEventListener('click',()=>loadVideos(false));
-  $('video-list').addEventListener('click',(event)=>{const cardEl=event.target.closest('[data-video]');if(cardEl)openBot(`video_${cardEl.dataset.video}`);});
-  $('open-vip-bot').addEventListener('click',()=>openBot()); $('open-cabinet-bot').addEventListener('click',()=>openBot());
-  async function boot(){
-    if(!initData){$('video-list').innerHTML='<div class="empty">Mini App Telegram ichidan ochilishi kerak.</div>';return;}
-    try {await loadMe(); await loadVideos(true);} catch(err){showError(err);}
-  }
-  boot();
+ const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+ try{tg?.setHeaderColor('#17191c');tg?.setBackgroundColor('#17191c')}catch(_){}
+ const initData=tg?.initData||'', $=id=>document.getElementById(id), state={page:'home',offset:0,total:0,loading:false,me:null};
+ const fmt=n=>new Intl.NumberFormat('uz-UZ').format(Number(n||0));
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ function toast(s){const e=$('toast');e.textContent=s;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),2600)}
+ async function api(path,opts={}){const headers={Authorization:`tma ${initData}`,...(opts.headers||{})};const r=await fetch(path,{...opts,headers});const d=await r.json().catch(()=>({detail:'Server javobi noto‘g‘ri.'}));if(!r.ok){const x=new Error(typeof d.detail==='string'?d.detail:d.detail?.message||'Xatolik yuz berdi.');x.data=d.detail;throw x}return d}
+ function openBot(arg=''){const u=state.me?.bot_username;if(!u)return toast('Bot manzili topilmadi.');const link=`https://t.me/${u}${arg?'?start='+encodeURIComponent(arg):''}`;tg?.openTelegramLink?tg.openTelegramLink(link):location.href=link}
+ function showError(e){toast(e.message||'Xatolik yuz berdi.')}
+ async function loadMe(){const m=await api('/api/me');state.me=m;$('profile-name').textContent=m.name||'Foydalanuvchi';$('profile-username').textContent=m.username?'@'+m.username:'Telegram foydalanuvchisi';$('avatar').textContent=(m.name||'B').trim()[0].toUpperCase();$('profile-balance').textContent=fmt(m.balance+m.referral_balance);$('profile-ref-balance').textContent=fmt(m.referral_balance);$('profile-vip').textContent=m.vip_active?'Faol':'Faol emas';$('profile-expiry').textContent=m.vip_active?`Tugash vaqti: ${m.vip_until}`:'VIP obuna mavjud emas';$('profile-referrals').textContent=fmt(m.referrals);return m}
+ function videoCard(v){const img=v.has_cover?`<img loading="lazy" src="/api/videos/${v.id}/cover" alt="Video muqovasi" onerror="this.style.display='none'">`:'';return `<article class="video-card" data-video="${v.id}"><div class="cover-wrap"><div class="cover-placeholder">B</div>${img}<span class="vip-tag">${v.quality_count?'VIP VIDEO':'VIDEO'}</span><span class="play-chip">▶</span></div><div class="video-info"><h3 class="video-title">${esc(v.title)}</h3><div class="video-meta"><span>◉ ${fmt(v.views)}</span><span>♥ ${fmt(v.likes)}</span></div></div></article>`}
+ async function loadVideos(reset=false){if(state.loading)return;state.loading=true;if(reset){state.offset=0;$('video-list').innerHTML='<div class="loading">Yuklanmoqda...</div>'}try{const d=await api(`/api/videos?limit=20&offset=${state.offset}`);state.total=d.total;$('video-count').textContent=fmt(d.total)+' ta';if(reset)$('video-list').innerHTML='';if(!d.items.length&&state.offset===0)$('video-list').innerHTML='<div class="empty">Hozircha videolar mavjud emas.</div>';else $('video-list').insertAdjacentHTML('beforeend',d.items.map(videoCard).join(''));state.offset+=d.items.length;$('load-more').classList.toggle('hidden',state.offset>=state.total||!d.items.length)}catch(e){showError(e)}finally{state.loading=false}}
+ async function loadBanner(){try{const r=await fetch('/api/banner',{headers:{Authorization:`tma ${initData}`}});if(!r.ok)return;const blob=await r.blob();$('banner-image').src=URL.createObjectURL(blob);$('banner-wrap').classList.remove('hidden')}catch(_){}}
+ async function loadTopup(){const d=await api('/api/payment-info');$('payment-card').textContent=d.card||'Karta ma’lumoti hali kiritilmagan';$('topup-hint').textContent=`Eng kam: ${fmt(d.min_topup)} so‘m · Eng ko‘p: ${fmt(d.max_topup)} so‘m`}
+ async function loadVip(){const d=await api('/api/vip');$('vip-balance').textContent=fmt(d.balance);$('vip-plans').innerHTML=d.active?'<div class="panel">Sizda VIP obuna faol.</div>':d.plans.map(p=>`<div class="plan"><div><strong>${esc(p.title)}</strong><small>${fmt(p.price)} so‘m</small></div><button data-buy="${p.days}">Sotib olish</button></div>`).join('')}
+ async function loadHelp(){const d=await api('/api/help');const a=$('contact-admin');if(d.url){a.href=d.url;a.classList.remove('hidden')}else{a.classList.add('hidden');toast('Admin bilan bog‘lanish havolasi hali sozlanmagan.')}}
+ function setPage(page){state.page=page;document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===page));['home','topup','vip','help','profile'].forEach(p=>{const el=$(p==='home'?'home-page':p+'-page');el.classList.toggle('hidden',p!==page)});if(page==='topup')loadTopup().catch(showError);if(page==='vip')loadVip().catch(showError);if(page==='help')loadHelp().catch(showError);if(page==='profile')loadMe().catch(showError)}
+ document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>setPage(b.dataset.page)));
+ $('video-list').addEventListener('click',e=>{const c=e.target.closest('[data-video]');if(c)openBot('video_'+c.dataset.video)});
+ $('load-more').addEventListener('click',()=>loadVideos(false));
+ $('copy-card').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('payment-card').textContent);toast('Karta raqami nusxalandi.')}catch(_){toast('Karta raqamini belgilang va nusxalang.')}});
+ $('send-receipt').addEventListener('click',async()=>{const amount=Number($('topup-amount').value),file=$('receipt-file').files[0];if(!Number.isInteger(amount)||amount<=0)return toast('Summani to‘g‘ri kiriting.');if(!file)return toast('To‘lov chekini tanlang.');const fd=new FormData();fd.append('amount',String(amount));fd.append('receipt',file);const b=$('send-receipt');b.disabled=true;b.textContent='Yuborilmoqda...';try{const d=await api('/api/topups',{method:'POST',body:fd});toast(d.message);$('topup-amount').value='';$('receipt-file').value='';await loadMe()}catch(e){showError(e)}finally{b.disabled=false;b.textContent='Chekni yuborish'}});
+ $('vip-plans').addEventListener('click',async e=>{const b=e.target.closest('[data-buy]');if(!b)return;const days=Number(b.dataset.buy);b.disabled=true;try{const d=await api('/api/vip/purchase',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days})});toast(`${d.message} ${d.vip_until}`);await loadVip();await loadMe()}catch(e){showError(e)}finally{b.disabled=false}});
+ async function boot(){if(!initData){$('video-list').innerHTML='<div class="empty">Mini App Telegram ichidan ochilishi kerak.</div>';return}try{await loadMe();await Promise.all([loadVideos(true),loadBanner()])}catch(e){showError(e)}}
+ boot();
 })();
-JS
