@@ -56,13 +56,21 @@ def parse_start_args(args: str | None) -> tuple[int | None, int | None]:
         return None, None
     arg = args.strip()
     if arg.startswith("video_"):
-        tail = arg[6:]
+        tail = arg[6:].split("_", 1)[0]  # video_12 yoki video_12_720p (Mini App sifat tanlagan)
         return None, int(tail) if tail.isdigit() else None
     for prefix in ("ref_", "ref"):
         if arg.startswith(prefix):
             tail = arg[len(prefix):]
             return (int(tail) if tail.isdigit() else None), None
     return None, None
+
+
+def parse_start_quality(args: str | None) -> str | None:
+    """video_12_720p ko‘rinishidagi havoladan sifat nomini ajratadi (bo‘lmasa None)."""
+    parts = (args or "").strip().split("_")
+    if len(parts) == 3 and parts[0] == "video" and parts[1].isdigit() and parts[2] in ("360p", "480p", "720p", "1080p"):
+        return parts[2]
+    return None
 
 
 async def referral_link(user_id: int, bot: Bot) -> str:
@@ -234,7 +242,16 @@ async def start(m: types.Message, command: CommandObject, db: Database, bot: Bot
     if video_id is not None:
         if old_ui_id:
             await safe_call(lambda: bot.delete_message(old_ui_chat, old_ui_id))
-        msg = await deliver_teaser(m, db, video_id)
+        msg = None
+        wanted = parse_start_quality(command.args)
+        if wanted and await db.vip(uid):  # Mini App’da sifat tanlangan: VIP bo‘lsa to‘g‘ridan-to‘g‘ri yuboramiz
+            v = await db.video(video_id)
+            chosen = next((r for r in await db.qualities(video_id) if r["quality"] == wanted), None) if v else None
+            if v and chosen:
+                await db.count_view(uid, video_id)
+                msg = await send_full_video(m, db, v, chosen, video_id)
+        if msg is None:
+            msg = await deliver_teaser(m, db, video_id)
         if msg:
             await state.update_data(ui_message_id=msg.message_id, ui_chat_id=msg.chat.id)
         return msg

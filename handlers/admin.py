@@ -19,7 +19,7 @@ from handlers.filters import (PERMISSIONS, AdminOnly, can_remove_admin, grantabl
                               has_permission, no_perm_text)
 from handlers.messaging import deliver_message
 from pushes import push
-from states import AddVideo, DeleteVideo, Settings, UserAdmin
+from states import AddModel, AddVideo, DeleteModel, DeleteVideo, Settings, UserAdmin
 from timeutil import fmt_local
 from utils import (delete_quietly, esc, finish_prompt, is_not_modified, money,
                    safe_call, show_prompt, username_text)
@@ -151,12 +151,23 @@ async def start_delete_video(m, state, db):
     await show_prompt(m, state, "O‘chirmoqchi bo‘lgan videoning havolasini yuboring!", kb.back_kb("amenu:desk"))
 
 
+async def start_add_model(m, state, db):
+    await state.set_state(AddModel.photo)
+    await show_prompt(m, state, "Madel rasmini jo‘nating!", kb.back_kb("amenu:desk"))
+
+
+async def start_delete_model(m, state, db):
+    await state.set_state(DeleteModel.name)
+    await show_prompt(m, state, "O‘chirmoqchi bo‘lgan madel ismini yozing!", kb.back_kb("amenu:desk"))
+
+
 MENU_ACTIONS = {
     "Ish stoli": open_desk, "Sozlamalar": open_settings, "Bosh menyu": back_home, "Statistika": show_stats,
     "Kanallar": open_channels, "Foydalanuvchilar": open_users,
     "Karta edit": edit_card, "VIP edit": edit_vip, "Info edit": edit_info,
     "Referral edit": edit_referral, "Admin link edit": edit_admin_link, "Banner edit": edit_banner,
     "Video qo‘shish": start_add_video, "Video o‘chirish": start_delete_video,
+    "Madel qo‘shish": start_add_model, "Madel o‘chirish": start_delete_model,
     "Reklama jo‘natish": ads.start_broadcast, "Gift o‘tkazish": ads.start_gift,
 }
 
@@ -172,6 +183,7 @@ async def on_menu(c: types.CallbackQuery, state: FSMContext, db: Database):
         "channels": open_channels, "users": open_users, "card": edit_card, "vip": edit_vip,
         "info": edit_info, "referral": edit_referral, "adminlink": edit_admin_link, "banner": edit_banner,
         "addvideo": start_add_video, "delvideo": start_delete_video,
+        "addmodel": start_add_model, "delmodel": start_delete_model,
         "broadcast": ads.start_broadcast, "gift": ads.start_gift,
     }
     action = actions.get(key)
@@ -179,7 +191,7 @@ async def on_menu(c: types.CallbackQuery, state: FSMContext, db: Database):
         return await c.answer()
     if key == "channels" and not is_owner(c.from_user.id):
         return await c.answer(DENIED, show_alert=True)
-    if key in ("addvideo", "delvideo", "broadcast", "gift") and not has_permission(db, c.from_user.id, "edit"):
+    if key in ("addvideo", "delvideo", "addmodel", "delmodel", "broadcast", "gift") and not has_permission(db, c.from_user.id, "edit"):
         return await c.answer(no_perm_text("edit"), show_alert=True)
     old = await state.get_data()
     if old.get("source_chat") and old.get("source_message"):
@@ -291,6 +303,20 @@ async def add_caption(m: types.Message, state: FSMContext):
     if len(text) > 900:
         return await show_prompt(m, state, "Izoh 900 belgidan oshmasligi kerak. Qisqaroq izoh yuboring!", kb.back_kb("amenu:desk"))
     await state.update_data(caption=text)
+    await state.set_state(AddVideo.description)
+    await delete_quietly(m)
+    await show_prompt(m, state, "Video tavsifini yozing!", kb.back_kb("amenu:desk"))
+
+
+@router.message(AddVideo.description)
+async def add_description(m: types.Message, state: FSMContext):
+    text = (m.text or m.caption or "").strip()
+    if not text:
+        return await show_prompt(m, state, "Tavsifni matn ko‘rinishida yuboring!", kb.back_kb("amenu:desk"))
+    if len(text) > 1500:
+        return await show_prompt(m, state, "Tavsif 1500 belgidan oshmasligi kerak. Qisqaroq tavsif yuboring!",
+                                 kb.back_kb("amenu:desk"))
+    await state.update_data(description=text)
     await state.set_state(AddVideo.teaser)
     await delete_quietly(m)
     await show_prompt(m, state, "Qisqa videoni jo‘nating!", kb.back_kb("amenu:desk"))
@@ -351,8 +377,49 @@ async def quality_file(m: types.Message, state: FSMContext):
 async def add_done(c: types.CallbackQuery, state: FSMContext):
     if not (await state.get_data()).get("qualities"):
         return await c.answer("Kamida bitta sifat qo‘shing.", show_alert=True)
+    await state.update_data(model_ids=[], model_names=[])
+    await state.set_state(AddVideo.models)
+    await show_prompt(c.message, state, "Madel ismini yozing!", video_models_kb(False))
+    await c.answer()
+
+
+def video_models_kb(has_models: bool) -> InlineKeyboardMarkup:
+    row = []
+    if has_models:
+        row.append(InlineKeyboardButton(text="Bo‘ldi", callback_data="vmodel:done"))
+    row.append(InlineKeyboardButton(text="Orqaga", callback_data="amenu:desk"))
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+@router.message(AddVideo.models)
+async def add_video_model(m: types.Message, state: FSMContext, db: Database):
+    d = await state.get_data()
+    ids, names = list(d.get("model_ids", [])), list(d.get("model_names", []))
+    name = " ".join((m.text or "").split())
+    if not name:
+        return await show_prompt(m, state, "Madel ismini matn ko‘rinishida yozing!", video_models_kb(bool(ids)))
+    row = await db.model_by_name(name)
+    await delete_quietly(m)
+    if not row:
+        return await show_prompt(
+            m, state, "Bu ismda madel qo‘shilmagan. Iltimos, mavjud madel ismini yuboring yoki "
+                      "Madel qo‘shish bo‘limidan yangi madelni qo‘shing!", video_models_kb(bool(ids)))
+    if row["id"] in ids:
+        text = f"{row['name']} avval qo‘shilgan.\n\nQo‘shilgan madellar: {', '.join(names)}\n\nYana madel qo‘shasizmi?"
+    else:
+        ids.append(row["id"])
+        names.append(row["name"])
+        await state.update_data(model_ids=ids, model_names=names)
+        text = f"Madel qabul qilindi.\n\nQo‘shilgan madellar: {', '.join(names)}\n\nYana madel qo‘shasizmi?"
+    await show_prompt(m, state, text, video_models_kb(True))
+
+
+@router.callback_query(AddVideo.models, F.data == "vmodel:done")
+async def video_models_done(c: types.CallbackQuery, state: FSMContext):
+    if not (await state.get_data()).get("model_ids"):
+        return await c.answer("Kamida bitta madel qo‘shing.", show_alert=True)
     await state.set_state(AddVideo.finish)
-    await show_prompt(c.message, state, "Barcha sifatlar muvaffaqiyatli qo‘shildi. Hammasi tayyormi?",
+    await show_prompt(c.message, state, "Video jaylansinmi?",
                       InlineKeyboardMarkup(inline_keyboard=[
                           [InlineKeyboardButton(text="Ha", callback_data="video_save"),
                            InlineKeyboardButton(text="Yo‘q", callback_data="video_cancel")],
@@ -381,7 +448,8 @@ async def video_save(c: types.CallbackQuery, state: FSMContext, db: Database, bo
     await state.clear()  # ikki marta bosilsa, ikkita post chiqmasligi uchun
     channel = special["channel_id"]
     me = await bot.me()
-    vid = await db.create_video(d["cover"], d["caption"], d["teaser"], channel, d["qualities"])
+    vid = await db.create_video(d["cover"], d["caption"], d["teaser"], channel, d["qualities"],
+                                d.get("description", ""), d.get("model_ids", []))
     caption = (f"{esc(d['caption'])}\n\nYoqimli tomosha tilaymiz! Kanalimizdan uzoqlashmang: "
                f'<a href="{esc(CHANNEL_URL)}">Bang Bros</a>')
     markup = InlineKeyboardMarkup(inline_keyboard=[
@@ -399,6 +467,97 @@ async def video_save(c: types.CallbackQuery, state: FSMContext, db: Database, bo
     await db.set_channel_message(vid, post.message_id)
     await state.update_data(ui_message_id=c.message.message_id, ui_chat_id=c.message.chat.id)
     await c.message.edit_text("Video muvaffaqiyatli qo‘shildi.", reply_markup=kb.desk())
+    await c.answer()
+
+
+# ===================================================================== MADEL QO‘SHISH / O‘CHIRISH
+def gender_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Erkak", callback_data="mgender:male"),
+         InlineKeyboardButton(text="Ayol", callback_data="mgender:female")],
+        [InlineKeyboardButton(text="Orqaga", callback_data="amenu:desk")]])
+
+
+@router.message(AddModel.photo, F.photo)
+async def model_photo(m: types.Message, state: FSMContext):
+    await state.update_data(model_photo=m.photo[-1].file_id)
+    await state.set_state(AddModel.name)
+    await delete_quietly(m)
+    await show_prompt(m, state, "Madel ismini yozing!", kb.back_kb("amenu:desk"))
+
+
+@router.message(AddModel.photo)
+async def model_photo_wrong(m: types.Message, state: FSMContext):
+    await show_prompt(m, state, "Iltimos, madel rasmini rasm ko‘rinishida yuboring!", kb.back_kb("amenu:desk"))
+
+
+@router.message(AddModel.name)
+async def model_name(m: types.Message, state: FSMContext, db: Database):
+    name = " ".join((m.text or "").split())
+    if not 2 <= len(name) <= 60:
+        return await show_prompt(m, state, "Madel ismini 2 dan 60 tagacha belgi bilan, matn ko‘rinishida yozing!",
+                                 kb.back_kb("amenu:desk"))
+    if await db.model_by_name(name):
+        return await show_prompt(m, state, "Bu ismdagi madel allaqachon mavjud. Boshqa ism yozing!",
+                                 kb.back_kb("amenu:desk"))
+    await state.update_data(model_name=name)
+    await state.set_state(AddModel.gender)
+    await delete_quietly(m)
+    await show_prompt(m, state, "Madel jinsini tanlang!", gender_kb())
+
+
+@router.callback_query(AddModel.gender, F.data.startswith("mgender:"))
+async def model_gender(c: types.CallbackQuery, state: FSMContext):
+    gender = c.data.split(":", 1)[1]
+    if gender not in ("male", "female"):
+        return await c.answer()
+    await state.update_data(model_gender=gender)
+    await state.set_state(AddModel.bio)
+    await show_prompt(c.message, state, "Madel haqida qisqacha ma’lumotlar jo‘nating!", kb.back_kb("amenu:desk"))
+    await c.answer()
+
+
+@router.message(AddModel.bio)
+async def model_bio(m: types.Message, state: FSMContext, db: Database):
+    text = (m.text or m.caption or "").strip()
+    if not text:
+        return await show_prompt(m, state, "Ma’lumotni matn ko‘rinishida yuboring!", kb.back_kb("amenu:desk"))
+    if len(text) > 1500:
+        return await show_prompt(m, state, "Ma’lumot 1500 belgidan oshmasligi kerak. Qisqaroq yozing!",
+                                 kb.back_kb("amenu:desk"))
+    d = await state.get_data()
+    await delete_quietly(m)
+    if not (d.get("model_photo") and d.get("model_name") and d.get("model_gender")):
+        return await finish_prompt(m, state, "Seans tugagan. «Madel qo‘shish» orqali qaytadan boshlang.", kb.desk())
+    mid = await db.add_model(d["model_name"], d["model_gender"], d["model_photo"], text)
+    if mid is None:
+        return await finish_prompt(m, state, "Bu ismdagi madel allaqachon mavjud. Madel qo‘shish bekor qilindi.",
+                                   kb.desk())
+    await finish_prompt(m, state, "Madel muvaffaqiyatli qo‘shildi.", kb.desk())
+
+
+@router.message(DeleteModel.name)
+async def delete_model_name(m: types.Message, state: FSMContext, db: Database):
+    name = " ".join((m.text or "").split())
+    row = await db.model_by_name(name) if name else None
+    if not row:
+        return await show_prompt(m, state, "Bunday ismdagi madel topilmadi. Iltimos, ismni to‘g‘ri yozing!",
+                                 kb.back_kb("amenu:desk"))
+    await delete_quietly(m)
+    await state.update_data(delete_model_id=row["id"])
+    await state.set_state(DeleteModel.confirm)
+    await show_prompt(m, state, f"Haqiqatdan ham shu madelni o‘chirmoqchimisiz?\n\n{row['name']}",
+                      kb.confirm_kb("delmodel:yes", "delmodel:no"))
+
+
+@router.callback_query(DeleteModel.confirm, F.data.in_({"delmodel:yes", "delmodel:no"}))
+async def delete_model_confirm(c: types.CallbackQuery, state: FSMContext, db: Database):
+    mid = (await state.get_data()).get("delete_model_id")
+    if c.data == "delmodel:no" or not mid:
+        await finish_prompt(c.message, state, "Ish stoli", kb.desk())
+        return await c.answer()
+    await db.delete_model(mid)
+    await finish_prompt(c.message, state, "Madel muvaffaqiyatli o‘chirildi.", kb.desk())
     await c.answer()
 
 
