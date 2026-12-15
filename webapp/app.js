@@ -296,8 +296,17 @@ async function loadHome() {
 }
 async function loadBanner() {
   try {
-    const r = await fetch('/api/banner', { headers: authHeaders() }); if (!r.ok) return;
+    const r = await fetch('/api/banner', { headers: authHeaders() });
+    const old = $('banner-btn'); if (old) old.remove();
+    if (!r.ok) return;
     $('banner-image').src = URL.createObjectURL(await r.blob()); $('banner-wrap').classList.remove('hidden');
+    const bt = await api('/api/banner/button').catch(() => null);
+    if (bt && bt.text && bt.url) {
+      const b = document.createElement('button');
+      b.id = 'banner-btn'; b.className = 'banner-btn'; b.textContent = bt.text;
+      b.addEventListener('click', () => openLink(bt.url));
+      $('banner-wrap').appendChild(b);
+    }
   } catch (_) {}
 }
 
