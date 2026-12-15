@@ -213,6 +213,26 @@ class Database:
         return await self._all("SELECT user_id,name,username FROM users ORDER BY user_id LIMIT ? OFFSET ?",
                                (per, (page - 1) * per))
 
+    async def vip_users_page(self, page=1, per=5):
+        return await self._all(
+            "SELECT user_id,name,username,vip_until FROM users WHERE vip_until>? "
+            "ORDER BY vip_until DESC, user_id LIMIT ? OFFSET ?", (iso(utcnow()), per, (page - 1) * per))
+
+    async def total_vip_users(self):
+        return (await self._one("SELECT COUNT(*) n FROM users WHERE vip_until>?", (iso(utcnow()),)))["n"]
+
+    async def add_video_models(self, vid, model_ids):
+        """Videoga madellarni qo‘shadi (takrorlar e’tiborga olinmaydi). Yangi qo‘shilganlar soni qaytadi."""
+        added = 0
+        async with self.tx() as c:
+            for mid in dict.fromkeys(model_ids or ()):
+                cur = await c.execute("INSERT OR IGNORE INTO video_models(video_id,model_id) VALUES(?,?)", (vid, mid))
+                added += cur.rowcount
+        return added
+
+    async def set_video_description(self, vid, text):
+        await self._exec("UPDATE videos SET description=? WHERE id=?", (text, vid))
+
     async def total_users(self):
         return (await self._one("SELECT COUNT(*) n FROM users"))["n"]
 
@@ -434,6 +454,19 @@ class Database:
             await c.execute(
                 "INSERT INTO votes VALUES(?,?,1) ON CONFLICT(user_id,video_id) DO UPDATE SET vote=1", (uid, vid))
             return True
+
+    async def toggle_vote(self, uid, vid, val) -> int:
+        """Ovozni qo‘yadi; xuddi shu ovoz qayta bosilsa olib tashlaydi. Joriy ovozni (1 / -1 / 0) qaytaradi."""
+        async with self.tx() as c:
+            cur = await c.execute("SELECT vote FROM votes WHERE user_id=? AND video_id=?", (uid, vid))
+            r = await cur.fetchone()
+            if r and r["vote"] == val:
+                await c.execute("DELETE FROM votes WHERE user_id=? AND video_id=?", (uid, vid))
+                return 0
+            await c.execute(
+                "INSERT INTO votes VALUES(?,?,?) ON CONFLICT(user_id,video_id) DO UPDATE SET vote=excluded.vote",
+                (uid, vid, val))
+            return val
 
     async def user_vote(self, uid, vid) -> int:
         r = await self._one("SELECT vote FROM votes WHERE user_id=? AND video_id=?", (uid, vid))

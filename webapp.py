@@ -225,7 +225,8 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
             "views": int(v["views"] or 0),
             "likes": int(v["likes"] or 0),
             "dislikes": int(v["dislikes"] or 0),
-            "liked": await db.user_vote(identity["id"], video_id) == 1,
+            "liked": (my_vote := await db.user_vote(identity["id"], video_id)) == 1,
+            "my_vote": my_vote,
             "saved": await db.is_saved(identity["id"], video_id),
             "qualities": [q["quality"] for q in qualities],
             "models": [model_item(m) for m in models],
@@ -244,6 +245,21 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         liked = await db.toggle_like(identity["id"], video_id)
         likes, _ = await db.vote_counts(video_id)
         return {"liked": liked, "likes": likes}
+
+    @app.post("/api/videos/{video_id}/vote")
+    async def vote_video(video_id: int, payload: dict, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        await existing_video(video_id)
+        try:
+            val = int(payload.get("vote"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ovoz noto‘g‘ri.")
+        if val not in (1, -1):
+            raise HTTPException(status_code=400, detail="Ovoz noto‘g‘ri.")
+        mine = await db.toggle_vote(identity["id"], video_id, val)
+        likes, dislikes = await db.vote_counts(video_id)
+        return {"likes": likes, "dislikes": dislikes, "my_vote": mine}
 
     @app.post("/api/videos/{video_id}/save")
     async def save_video(video_id: int, auth=Depends(current_user)):

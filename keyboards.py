@@ -84,12 +84,12 @@ def channels_kb(channels):
     return b.as_markup()
 
 
-def id_kb(page: int, total: int) -> InlineKeyboardMarkup:
+def id_kb(page: int, total: int, prefix: str = "idpage") -> InlineKeyboardMarkup:
     rows, nav = [], []
     if page > 1:
-        nav.append(InlineKeyboardButton(text="Orqaga", callback_data=f"idpage:{page - 1}"))
+        nav.append(InlineKeyboardButton(text="Orqaga", callback_data=f"{prefix}:{page - 1}"))
     if page < total:
-        nav.append(InlineKeyboardButton(text="Oldinga", callback_data=f"idpage:{page + 1}"))
+        nav.append(InlineKeyboardButton(text="Oldinga", callback_data=f"{prefix}:{page + 1}"))
     if nav:
         rows.append(nav)
     rows.append([InlineKeyboardButton(text="Orqaga", callback_data="idhome")])

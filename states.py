@@ -71,3 +71,9 @@ class Gift(StatesGroup):
     amount = State()
     winners = State()
     confirm = State()
+
+
+class EditVideo(StatesGroup):
+    link = State()
+    models = State()
+    description = State()
