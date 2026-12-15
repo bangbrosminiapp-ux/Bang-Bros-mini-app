@@ -42,6 +42,7 @@ def blocked_menu():
 
 def desk():
     return _menu([[("Video qo‘shish", "amenu:addvideo"), ("Video o‘chirish", "amenu:delvideo")],
+                  [("Madel qo‘shish", "amenu:addmodel"), ("Madel o‘chirish", "amenu:delmodel")],
                   [("Reklama jo‘natish", "amenu:broadcast"), ("Gift o‘tkazish", "amenu:gift")],
                   [("Orqaga", "amenu:home")]])
 

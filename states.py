@@ -4,10 +4,24 @@ from aiogram.fsm.state import State, StatesGroup
 class AddVideo(StatesGroup):
     cover = State()
     caption = State()
+    description = State()
     teaser = State()
     quality = State()
     quality_file = State()
+    models = State()
     finish = State()
+
+
+class AddModel(StatesGroup):
+    photo = State()
+    name = State()
+    gender = State()
+    bio = State()
+
+
+class DeleteModel(StatesGroup):
+    name = State()
+    confirm = State()
 
 
 class DeleteVideo(StatesGroup):

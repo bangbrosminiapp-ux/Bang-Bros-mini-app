@@ -1,6 +1,7 @@
 """Bang Bros Mini App API and static frontend."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -8,17 +9,64 @@ import json
 import logging
 import os
 import time
+from collections import OrderedDict
+from typing import Optional
 from urllib.parse import parse_qsl
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from aiogram.types import BufferedInputFile
+import keyboards as kb
 from config import ADMIN_ID, MIN_TOPUP, MAX_TOPUP, MAX_PENDING_TOPUPS
 
 from access import subscribed
 from timeutil import fmt_local, parse
+from utils import money, safe_call, username_text
 
 log = logging.getLogger(__name__)
+
+
+class FileCache:
+    """Telegramdan yuklangan rasmlarni xotirada saqlaydi (har safar qayta yuklamaslik uchun)."""
+
+    def __init__(self, max_bytes: int = 64 * 1024 * 1024):
+        self.max_bytes, self.size, self.data = max_bytes, 0, OrderedDict()
+
+    def get(self, key):
+        value = self.data.get(key)
+        if value is not None:
+            self.data.move_to_end(key)
+        return value
+
+    def put(self, key, value: bytes):
+        if len(value) > self.max_bytes:
+            return
+        old = self.data.pop(key, None)
+        if old is not None:
+            self.size -= len(old)
+        self.data[key] = value
+        self.size += len(value)
+        while self.size > self.max_bytes and self.data:
+            _, evicted = self.data.popitem(last=False)
+            self.size -= len(evicted)
+
+
+def video_item(r) -> dict:
+    return {
+        "id": r["id"],
+        "title": (r["caption"] or "Video")[:160],
+        "created_at": r["created_at"],
+        "views": int(r["views"] or 0),
+        "likes": int(r["likes"] or 0),
+        "dislikes": int(r["dislikes"] or 0),
+        "quality_count": int(r["quality_count"] or 0),
+        "has_cover": bool(r["cover_id"]),
+        "has_preview": bool(r["teaser_id"]),
+    }
+
+
+def model_item(r) -> dict:
+    return {"id": r["id"], "name": r["name"], "gender": r["gender"], "has_photo": bool(r["has_photo"])}
 
 
 def validate_init_data(init_data: str, bot_token: str) -> dict:
@@ -53,6 +101,24 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
     app.state.db = db
     app.state.bot_token = bot_token
     app.state.bot_username = ""
+    file_cache = FileCache()
+    download_slots = asyncio.Semaphore(6)
+
+    async def fetch_file(file_id: str) -> bytes:
+        cached = file_cache.get(file_id)
+        if cached is not None:
+            return cached
+        async with download_slots:
+            cached = file_cache.get(file_id)
+            if cached is not None:
+                return cached
+            buffer = io.BytesIO()
+            await bot.download(file_id, destination=buffer)
+            data = buffer.getvalue()
+            if not data:
+                raise RuntimeError("Telegram media bo'sh qaytdi")
+            file_cache.put(file_id, data)
+            return data
 
     async def current_user(authorization: str | None = Header(default=None)):
         if not authorization or not authorization.startswith("tma "):
@@ -106,64 +172,85 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
             "bot_username": app.state.bot_username,
         }
 
+    @app.get("/api/home")
+    async def home(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        new_rows, _ = await db.list_videos(order="new", limit=5)
+        top_rows, _ = await db.list_videos(order="top", limit=5, min_likes=1)
+        model_rows, _ = await db.list_models(limit=10, newest=True)
+        return {"new": [video_item(r) for r in new_rows],
+                "top": [video_item(r) for r in top_rows],
+                "models": [model_item(r) for r in model_rows]}
+
     @app.get("/api/videos")
     async def videos(q: str = Query(default="", max_length=100),
+                     sort: str = Query(default="new", max_length=10),
+                     model_id: Optional[int] = Query(default=None, ge=1),
                      limit: int = Query(default=30, ge=1, le=50),
                      offset: int = Query(default=0, ge=0, le=100_000),
                      auth=Depends(current_user)):
         identity, _ = auth
         await require_subscription(identity["id"])
-        term = f"%{q.strip()}%"
-        rows = await db._all(
-            "SELECT v.id,v.caption,v.created_at,v.teaser_id,v.cover_id,"
-            "(SELECT COUNT(*) FROM views vw WHERE vw.video_id=v.id) AS views,"
-            "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=1) AS likes,"
-            "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=-1) AS dislikes,"
-            "(SELECT COUNT(*) FROM qualities qu WHERE qu.video_id=v.id) AS quality_count "
-            "FROM videos v WHERE (?='' OR v.caption LIKE ?) "
-            "ORDER BY v.id DESC LIMIT ? OFFSET ?", (q.strip(), term, limit, offset))
-        total_row = await db._one("SELECT COUNT(*) AS n FROM videos WHERE (?='' OR caption LIKE ?)",
-                                  (q.strip(), term))
-        return {
-            "items": [{
-                "id": r["id"],
-                "title": (r["caption"] or "Video")[:160],
-                "description": r["caption"] or "",
-                "created_at": r["created_at"],
-                "views": int(r["views"] or 0),
-                "likes": int(r["likes"] or 0),
-                "dislikes": int(r["dislikes"] or 0),
-                "quality_count": int(r["quality_count"] or 0),
-                "has_cover": bool(r["cover_id"]),
-                "has_preview": bool(r["teaser_id"]),
-            } for r in rows],
-            "total": int(total_row["n"] if total_row else 0),
-            "offset": offset,
-            "limit": limit,
-        }
+        rows, total = await db.list_videos(order="top" if sort == "top" else "new", limit=limit, offset=offset,
+                                           q=q, model_id=model_id, min_likes=1 if sort == "top" else 0)
+        return {"items": [video_item(r) for r in rows], "total": total, "offset": offset, "limit": limit}
+
+    @app.get("/api/saved")
+    async def saved(limit: int = Query(default=30, ge=1, le=50),
+                    offset: int = Query(default=0, ge=0, le=100_000),
+                    auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        rows, total = await db.list_videos(order="saved", saved_by=identity["id"], limit=limit, offset=offset)
+        return {"items": [video_item(r) for r in rows], "total": total, "offset": offset, "limit": limit}
+
+    async def existing_video(video_id: int):
+        v = await db.video_row(video_id)
+        if not v:
+            raise HTTPException(status_code=404, detail="Video topilmadi.")
+        return v
 
     @app.get("/api/videos/{video_id}")
     async def video_detail(video_id: int, auth=Depends(current_user)):
         identity, _ = auth
         await require_subscription(identity["id"])
-        v = await db.video(video_id)
-        if not v:
-            raise HTTPException(status_code=404, detail="Video topilmadi.")
-        likes, dislikes = await db.vote_counts(video_id)
+        v = await existing_video(video_id)
         qualities = await db.qualities(video_id)
+        models = await db.video_models(video_id)
         return {
             "id": video_id,
             "title": v["caption"] or "Video",
-            "views": await db.view_count(video_id),
-            "likes": likes,
-            "dislikes": dislikes,
+            "description": v["description"] or "",
+            "views": int(v["views"] or 0),
+            "likes": int(v["likes"] or 0),
+            "dislikes": int(v["dislikes"] or 0),
+            "liked": await db.user_vote(identity["id"], video_id) == 1,
+            "saved": await db.is_saved(identity["id"], video_id),
             "qualities": [q["quality"] for q in qualities],
+            "models": [model_item(m) for m in models],
             "has_preview": bool(v["teaser_id"]),
             "has_cover": bool(v["cover_id"]),
             "bot_username": app.state.bot_username,
             "telegram_url": (f"https://t.me/{app.state.bot_username}?start=video_{video_id}"
                              if app.state.bot_username else ""),
         }
+
+    @app.post("/api/videos/{video_id}/like")
+    async def like_video(video_id: int, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        await existing_video(video_id)
+        liked = await db.toggle_like(identity["id"], video_id)
+        likes, _ = await db.vote_counts(video_id)
+        return {"liked": liked, "likes": likes}
+
+    @app.post("/api/videos/{video_id}/save")
+    async def save_video(video_id: int, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        await existing_video(video_id)
+        return {"saved": await db.toggle_save(identity["id"], video_id)}
 
     @app.get("/api/videos/{video_id}/cover")
     async def video_cover(video_id: int, auth=Depends(current_user)):
@@ -173,16 +260,68 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         if not v or not v["cover_id"]:
             raise HTTPException(status_code=404, detail="Muqova topilmadi.")
         try:
-            buffer = io.BytesIO()
-            await bot.download(v["cover_id"], destination=buffer)
-            data = buffer.getvalue()
-            if not data:
-                raise RuntimeError("Telegram media bo'sh qaytdi")
-            return Response(content=data, media_type="image/jpeg",
-                            headers={"Cache-Control": "private, max-age=300"})
+            return Response(content=await fetch_file(v["cover_id"]), media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=86400"})
         except Exception as exc:
             log.warning("Video cover yuklab olinmadi (%s): %s", video_id, exc)
             raise HTTPException(status_code=502, detail="Muqovani yuklab bo'lmadi.") from None
+
+    # ---------------------------------------------------------------- madellar
+    @app.get("/api/models")
+    async def models(q: str = Query(default="", max_length=60),
+                     gender: str = Query(default="", max_length=10),
+                     limit: int = Query(default=30, ge=1, le=60),
+                     offset: int = Query(default=0, ge=0, le=100_000),
+                     auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        rows, total = await db.list_models(gender=gender if gender in ("male", "female") else None,
+                                           q=q, limit=limit, offset=offset)
+        return {"items": [model_item(r) for r in rows], "total": total, "offset": offset, "limit": limit}
+
+    async def existing_model(model_id: int):
+        m = await db.model(model_id)
+        if not m:
+            raise HTTPException(status_code=404, detail="Madel topilmadi.")
+        return m
+
+    @app.get("/api/models/{model_id}")
+    async def model_detail(model_id: int, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        m = await existing_model(model_id)
+        likes, dislikes, mine = await db.model_vote_counts(model_id, identity["id"])
+        return {"id": m["id"], "name": m["name"], "gender": m["gender"], "bio": m["bio"] or "",
+                "has_photo": bool(m["photo_id"]), "likes": likes, "dislikes": dislikes, "my_vote": mine}
+
+    @app.post("/api/models/{model_id}/vote")
+    async def vote_model(model_id: int, payload: dict, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        await existing_model(model_id)
+        try:
+            val = int(payload.get("vote"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ovoz noto‘g‘ri.")
+        if val not in (1, -1):
+            raise HTTPException(status_code=400, detail="Ovoz noto‘g‘ri.")
+        mine = await db.vote_model(identity["id"], model_id, val)
+        likes, dislikes, _ = await db.model_vote_counts(model_id)
+        return {"likes": likes, "dislikes": dislikes, "my_vote": mine}
+
+    @app.get("/api/models/{model_id}/photo")
+    async def model_photo(model_id: int, auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        m = await db.model(model_id)
+        if not m or not m["photo_id"]:
+            raise HTTPException(status_code=404, detail="Rasm topilmadi.")
+        try:
+            return Response(content=await fetch_file(m["photo_id"]), media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=86400"})
+        except Exception as exc:
+            log.warning("Madel rasmi yuklab olinmadi (%s): %s", model_id, exc)
+            raise HTTPException(status_code=502, detail="Rasmni yuklab bo'lmadi.") from None
 
     @app.get("/api/banner")
     async def banner(auth=Depends(current_user)):
@@ -192,13 +331,40 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         if not file_id:
             raise HTTPException(status_code=404, detail="Banner hali qo‘yilmagan.")
         try:
-            buf = io.BytesIO()
-            await bot.download(file_id, destination=buf)
-            return Response(content=buf.getvalue(), media_type="image/jpeg",
+            return Response(content=await fetch_file(file_id), media_type="image/jpeg",
                             headers={"Cache-Control": "private, max-age=300"})
         except Exception:
             log.exception("Mini App bannerini yuklashda xato")
             raise HTTPException(status_code=502, detail="Banner yuklanmadi.")
+
+    # ---------------------------------------------------------------- referral
+    async def referral_payload(identity, user):
+        from handlers.user import REF_INTRO, REF_RULES  # botdagi matnlarning o‘zi
+        bonus = int(await db.setting("referral_bonus") or 500)
+        accepted = bool(user["rules_accepted"])
+        username = app.state.bot_username
+        return {
+            "accepted": accepted,
+            "link": f"https://t.me/{username}?start=ref{identity['id']}" if accepted and username else "",
+            "bonus": bonus,
+            "friends": await db.referrals_count(identity["id"]),
+            "referral_balance": int(user["referral_balance"] or 0),
+            "intro": REF_INTRO.replace("500", f"{bonus}"),
+            "rules": REF_RULES,
+        }
+
+    @app.get("/api/referral")
+    async def referral_info(auth=Depends(current_user)):
+        identity, user = auth
+        await require_subscription(identity["id"])
+        return await referral_payload(identity, user)
+
+    @app.post("/api/referral/accept")
+    async def referral_accept(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        await db.accept_rules(identity["id"])
+        return await referral_payload(identity, await db.user(identity["id"]))
 
     @app.get("/api/payment-info")
     async def payment_info(auth=Depends(current_user)):
@@ -226,32 +392,45 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         if not raw or len(raw) > 8 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="Rasm bo‘sh yoki 8 MB dan katta.")
         from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-        uploaded = await bot.send_photo(ADMIN_ID, BufferedInputFile(raw, filename="receipt.jpg"),
-                                        caption="Mini App cheki qabul qilindi. So‘rov tayyorlanmoqda...")
+        uid = identity["id"]
+        targets = list(dict.fromkeys([ADMIN_ID, *db.admins_with_permission("payments")]))
+        uploaded, first_admin = None, None
+        for admin_id in targets:  # chekni birinchi ishlaydigan adminga yuklab, file_id olamiz
+            try:
+                uploaded = await bot.send_photo(admin_id, BufferedInputFile(raw, filename="receipt.jpg"),
+                                                caption="Hisobni to‘ldirish so‘rovi", protect_content=True)
+                first_admin = admin_id
+                break
+            except Exception:
+                log.exception("Mini App chekini adminga yuborib bo‘lmadi: %s", admin_id)
+        if not uploaded:
+            raise HTTPException(status_code=502, detail="Chekni adminga yuborib bo‘lmadi. Birozdan so‘ng qayta urinib ko‘ring.")
         photo = uploaded.photo[-1]
         duplicate = await db.receipt_seen(photo.file_unique_id)
-        rid = await db.create_topup(identity["id"], amount, photo.file_id, photo.file_unique_id)
-        u = await db.user(identity["id"])
-        caption = (f"Hisobni to‘ldirish so‘rovi (Mini App)\\n\\nIsmi: {u['name']}\\n"
-                   f"User: @{u['username'] or 'mavjud emas'}\\nID: {identity['id']}\\nSumma: {amount:,} so‘m")
+        rid = await db.create_topup(uid, amount, photo.file_id, photo.file_unique_id)
+        u = await db.user(uid)
+        caption = (f"Hisobni to‘ldirish so‘rovi\n\nIsmi: {u['name']}\nUser: {username_text(u['username'])}\n"
+                   f"ID: {uid}\nSumma: {money(amount)} so‘m")
         if duplicate:
-            caption += "\\n\\n⚠️ Bu chek rasmi avval ham yuborilgan!"
+            caption += "\n\n⚠️ Diqqat: bu chek rasmi avval ham yuborilgan!"
         markup = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Tasdiqlash", callback_data=f"topupok:{rid}"),
             InlineKeyboardButton(text="Rad etish", callback_data=f"topupno:{rid}")]])
-        await bot.edit_message_caption(chat_id=ADMIN_ID, message_id=uploaded.message_id,
+        await bot.edit_message_caption(chat_id=first_admin, message_id=uploaded.message_id,
                                        caption=caption, reply_markup=markup)
-        admin_ids = set()
+        for admin_id in targets:
+            if admin_id != first_admin:
+                await safe_call(lambda a=admin_id: bot.send_photo(
+                    a, photo.file_id, caption=caption, reply_markup=markup, protect_content=True))
+        # Foydalanuvchiga botdagi kabi xabar: chek adminga yuborildi
         try:
-            admin_ids.update(db.admins_with_permission("payments"))
+            notice = await bot.send_message(
+                uid, "To‘lov chekingiz adminga yuborildi.\n"
+                     f"Admin to‘lovni tasdiqlaganidan so‘ng, {money(amount)} so‘m hisobingizga qo‘shiladi.",
+                reply_markup=kb.back_kb("umenu:cabinet"))
+            await db.set_topup_notice(rid, notice.chat.id, notice.message_id)
         except Exception:
-            pass
-        for admin_id in admin_ids - {ADMIN_ID}:
-            try:
-                await bot.send_photo(admin_id, photo.file_id, caption=caption, reply_markup=markup,
-                                     protect_content=True)
-            except Exception:
-                log.exception("Mini App chekini adminga yuborib bo‘lmadi: %s", admin_id)
+            log.exception("Foydalanuvchiga chek xabarini yuborib bo‘lmadi: %s", uid)
         return {"ok": True, "message": "Chek adminga yuborildi. Tasdiqlanishini kuting."}
 
     @app.get("/api/vip")

@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS gift_claims(gift_id INTEGER,user_id INTEGER,created_a
 CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id INTEGER,message_id INTEGER,media_type TEXT,caption TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ad_campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT,source_chat INTEGER,source_message INTEGER,url_buttons TEXT,like_options TEXT,like_layout TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS ad_votes(campaign_id INTEGER,user_id INTEGER,option_index INTEGER,PRIMARY KEY(campaign_id,user_id));
+CREATE TABLE IF NOT EXISTS models(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE,gender TEXT NOT NULL,photo_id TEXT,bio TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS video_models(video_id INTEGER NOT NULL,model_id INTEGER NOT NULL,PRIMARY KEY(video_id,model_id),FOREIGN KEY(video_id) REFERENCES videos(id) ON DELETE CASCADE,FOREIGN KEY(model_id) REFERENCES models(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS model_votes(user_id INTEGER,model_id INTEGER,vote INTEGER,PRIMARY KEY(user_id,model_id),FOREIGN KEY(model_id) REFERENCES models(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS saved_videos(user_id INTEGER,video_id INTEGER,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,video_id),FOREIGN KEY(video_id) REFERENCES videos(id) ON DELETE CASCADE);
 """
 
 INDEXES = """
@@ -47,6 +51,9 @@ CREATE INDEX IF NOT EXISTS idx_topups_user_status ON topups(user_id,status);
 CREATE INDEX IF NOT EXISTS idx_topups_unique ON topups(receipt_unique);
 CREATE INDEX IF NOT EXISTS idx_videos_msg ON videos(channel_message_id);
 CREATE INDEX IF NOT EXISTS idx_users_vip ON users(vip_until);
+CREATE INDEX IF NOT EXISTS idx_video_models_model ON video_models(model_id);
+CREATE INDEX IF NOT EXISTS idx_saved_user ON saved_videos(user_id,created_at);
+CREATE INDEX IF NOT EXISTS idx_models_gender ON models(gender,name_key);
 """
 
 # (jadval, ustun, ta’rif) — eski bazalar uchun xavfsiz migratsiya
@@ -62,6 +69,7 @@ MIGRATIONS = [
     ("gifts", "report_msg", "INTEGER"),  # va xabar ID si (g‘oliblar chiqqach o‘chiriladi)
     ("channels", "title", "TEXT"),
     ("users", "vip_notified", "TEXT"),  # qaysi vip_until uchun eslatma yuborilgan
+    ("videos", "description", "TEXT"),  # video tavsifi (Mini App)
     ("users", "vip_notify_hours", "INTEGER"),  # tugashidan necha soat oldin eslatish (1 yoki 24)
 ]
 
@@ -313,15 +321,18 @@ class Database:
         return actual
 
     # ----------------------------------------------------------------- videos
-    async def create_video(self, cover, caption, teaser, channel_id, qualities: dict) -> int:
+    async def create_video(self, cover, caption, teaser, channel_id, qualities: dict,
+                           description: str = "", model_ids=()) -> int:
         async with self.tx() as c:
             cur = await c.execute(
-                "INSERT INTO videos(cover_id,caption,teaser_id,channel_id) VALUES(?,?,?,?)",
-                (cover, caption, teaser, channel_id))
+                "INSERT INTO videos(cover_id,caption,teaser_id,channel_id,description) VALUES(?,?,?,?,?)",
+                (cover, caption, teaser, channel_id, description or ""))
             vid = cur.lastrowid
             for q, f in qualities.items():
                 await c.execute("INSERT OR REPLACE INTO qualities(video_id,quality,file_id) VALUES(?,?,?)",
                                 (vid, q, f))
+            for mid in dict.fromkeys(model_ids or ()):
+                await c.execute("INSERT OR IGNORE INTO video_models(video_id,model_id) VALUES(?,?)", (vid, mid))
         return vid
 
     async def set_channel_message(self, vid, msg_id):
@@ -342,6 +353,8 @@ class Database:
         async with self.tx() as c:  # views/votes da FK yo‘q — qo‘lda tozalaymiz
             await c.execute("DELETE FROM votes WHERE video_id=?", (vid,))
             await c.execute("DELETE FROM views WHERE video_id=?", (vid,))
+            await c.execute("DELETE FROM saved_videos WHERE video_id=?", (vid,))
+            await c.execute("DELETE FROM video_models WHERE video_id=?", (vid,))
             await c.execute("DELETE FROM videos WHERE id=?", (vid,))
 
     async def count_view(self, uid, vid) -> bool:
@@ -361,6 +374,160 @@ class Database:
             "SELECT SUM(CASE WHEN vote=1 THEN 1 ELSE 0 END) likes,"
             "SUM(CASE WHEN vote=-1 THEN 1 ELSE 0 END) dislikes FROM votes WHERE video_id=?", (vid,))
         return int(r["likes"] or 0), int(r["dislikes"] or 0)
+
+    # ---------------------------------------------------- Mini App: video ro‘yxatlari
+    _VIDEO_COLS = (
+        "v.id,v.caption,v.description,v.created_at,v.teaser_id,v.cover_id,"
+        "(SELECT COUNT(*) FROM views vw WHERE vw.video_id=v.id) AS views,"
+        "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=1) AS likes,"
+        "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=-1) AS dislikes,"
+        "(SELECT COUNT(*) FROM qualities qu WHERE qu.video_id=v.id) AS quality_count")
+
+    @staticmethod
+    def _like_arg(text: str) -> str:
+        esc = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{esc}%"
+
+    async def list_videos(self, order="new", limit=20, offset=0, q="", model_id=None,
+                          saved_by=None, min_likes=0):
+        """Videolar ro‘yxati (yangi / eng ko‘p like / saqlanganlar / madel bo‘yicha). (qatorlar, jami)"""
+        joins, where, args = "", ["1=1"], []
+        if model_id:
+            joins += " JOIN video_models vm ON vm.video_id=v.id"
+            where.append("vm.model_id=?")
+            args.append(int(model_id))
+        if saved_by:
+            joins += " JOIN saved_videos sv ON sv.video_id=v.id"
+            where.append("sv.user_id=?")
+            args.append(int(saved_by))
+        term = " ".join((q or "").split()).casefold()
+        if term:
+            where.append("LOWER(v.caption) LIKE ? ESCAPE '\\'")
+            args.append(self._like_arg(term))
+        if min_likes:
+            where.append("(SELECT COUNT(*) FROM votes vt2 WHERE vt2.video_id=v.id AND vt2.vote=1)>=?")
+            args.append(int(min_likes))
+        if order == "top":
+            order_sql = "likes DESC, v.id DESC"
+        elif order == "saved" and saved_by:
+            order_sql = "sv.created_at DESC, v.id DESC"
+        else:
+            order_sql = "v.id DESC"
+        cond = " AND ".join(where)
+        rows = await self._all(
+            f"SELECT {self._VIDEO_COLS} FROM videos v{joins} WHERE {cond} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+            (*args, int(limit), int(offset)))
+        total = await self._one(f"SELECT COUNT(*) n FROM videos v{joins} WHERE {cond}", tuple(args))
+        return rows, int(total["n"] if total else 0)
+
+    async def video_row(self, vid):
+        return await self._one(f"SELECT {self._VIDEO_COLS} FROM videos v WHERE v.id=?", (vid,))
+
+    async def toggle_like(self, uid, vid) -> bool:
+        """Like bosilgan bo‘lsa olib tashlaydi (False), aks holda qo‘yadi (True)."""
+        async with self.tx() as c:
+            cur = await c.execute("SELECT vote FROM votes WHERE user_id=? AND video_id=?", (uid, vid))
+            r = await cur.fetchone()
+            if r and r["vote"] == 1:
+                await c.execute("DELETE FROM votes WHERE user_id=? AND video_id=?", (uid, vid))
+                return False
+            await c.execute(
+                "INSERT INTO votes VALUES(?,?,1) ON CONFLICT(user_id,video_id) DO UPDATE SET vote=1", (uid, vid))
+            return True
+
+    async def user_vote(self, uid, vid) -> int:
+        r = await self._one("SELECT vote FROM votes WHERE user_id=? AND video_id=?", (uid, vid))
+        return int(r["vote"]) if r else 0
+
+    async def toggle_save(self, uid, vid) -> bool:
+        """Saqlangan bo‘lsa olib tashlaydi (False), aks holda saqlaydi (True)."""
+        async with self.tx() as c:
+            cur = await c.execute("SELECT 1 FROM saved_videos WHERE user_id=? AND video_id=?", (uid, vid))
+            if await cur.fetchone():
+                await c.execute("DELETE FROM saved_videos WHERE user_id=? AND video_id=?", (uid, vid))
+                return False
+            await c.execute("INSERT INTO saved_videos(user_id,video_id) VALUES(?,?)", (uid, vid))
+            return True
+
+    async def is_saved(self, uid, vid) -> bool:
+        return bool(await self._one("SELECT 1 FROM saved_videos WHERE user_id=? AND video_id=?", (uid, vid)))
+
+    # ----------------------------------------------------------------- madellar
+    @staticmethod
+    def model_key(name) -> str:
+        return " ".join((name or "").split()).casefold()
+
+    async def add_model(self, name, gender, photo_id, bio):
+        """Yangi madel ID si; shu ismdagi madel allaqachon bor bo‘lsa None."""
+        name = " ".join((name or "").split())
+        key = self.model_key(name)
+        async with self.tx() as c:
+            cur = await c.execute("SELECT 1 FROM models WHERE name_key=?", (key,))
+            if await cur.fetchone():
+                return None
+            cur = await c.execute(
+                "INSERT INTO models(name,name_key,gender,photo_id,bio) VALUES(?,?,?,?,?)",
+                (name, key, gender, photo_id, bio or ""))
+            return cur.lastrowid
+
+    async def model(self, mid):
+        return await self._one("SELECT * FROM models WHERE id=?", (mid,))
+
+    async def model_by_name(self, name):
+        return await self._one("SELECT * FROM models WHERE name_key=?", (self.model_key(name),))
+
+    async def delete_model(self, mid):
+        async with self.tx() as c:
+            await c.execute("DELETE FROM model_votes WHERE model_id=?", (mid,))
+            await c.execute("DELETE FROM video_models WHERE model_id=?", (mid,))
+            await c.execute("DELETE FROM models WHERE id=?", (mid,))
+
+    async def list_models(self, gender=None, q="", limit=30, offset=0, newest=False):
+        where, args = ["1=1"], []
+        if gender in ("male", "female"):
+            where.append("gender=?")
+            args.append(gender)
+        key = self.model_key(q)
+        if key:
+            where.append("name_key LIKE ? ESCAPE '\\'")
+            args.append(self._like_arg(key))
+        cond = " AND ".join(where)
+        order = "id DESC" if newest else "name_key ASC"
+        rows = await self._all(
+            f"SELECT id,name,gender,bio,(photo_id IS NOT NULL AND photo_id<>'') AS has_photo "
+            f"FROM models WHERE {cond} ORDER BY {order} LIMIT ? OFFSET ?", (*args, int(limit), int(offset)))
+        total = await self._one(f"SELECT COUNT(*) n FROM models WHERE {cond}", tuple(args))
+        return rows, int(total["n"] if total else 0)
+
+    async def video_models(self, vid):
+        return await self._all(
+            "SELECT m.id,m.name,m.gender,(m.photo_id IS NOT NULL AND m.photo_id<>'') AS has_photo "
+            "FROM video_models vm JOIN models m ON m.id=vm.model_id WHERE vm.video_id=? ORDER BY m.name_key",
+            (vid,))
+
+    async def model_vote_counts(self, mid, uid=None):
+        r = await self._one(
+            "SELECT SUM(CASE WHEN vote=1 THEN 1 ELSE 0 END) likes,"
+            "SUM(CASE WHEN vote=-1 THEN 1 ELSE 0 END) dislikes FROM model_votes WHERE model_id=?", (mid,))
+        mine = 0
+        if uid:
+            m = await self._one("SELECT vote FROM model_votes WHERE user_id=? AND model_id=?", (uid, mid))
+            mine = int(m["vote"]) if m else 0
+        return int(r["likes"] or 0), int(r["dislikes"] or 0), mine
+
+    async def vote_model(self, uid, mid, val) -> int:
+        """Madelga 👍/👎. Xuddi shu tugma qayta bosilsa ovoz olib tashlanadi. Yangi ovozni (0/1/-1) qaytaradi."""
+        val = 1 if val == 1 else -1
+        async with self.tx() as c:
+            cur = await c.execute("SELECT vote FROM model_votes WHERE user_id=? AND model_id=?", (uid, mid))
+            r = await cur.fetchone()
+            if r and r["vote"] == val:
+                await c.execute("DELETE FROM model_votes WHERE user_id=? AND model_id=?", (uid, mid))
+                return 0
+            await c.execute(
+                "INSERT INTO model_votes VALUES(?,?,?) ON CONFLICT(user_id,model_id) DO UPDATE SET vote=excluded.vote",
+                (uid, mid, val))
+            return val
 
     # --------------------------------------------------------------- channels
     async def mandatory(self):

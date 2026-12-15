@@ -25,7 +25,13 @@ DB_PATH = os.getenv("DB_PATH", "bot.db").strip() or "bot.db"
 
 # Asosiy kanal havolasi (avval kod ichiga qattiq yozilgan edi)
 CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/Bangbros_studio").strip()
-MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip().rstrip("/")
+# Havola ichida tasodifan qolgan bo‘sh joy/yangi qator (nusxa olishda) olib tashlanadi.
+MINI_APP_URL = "".join(os.getenv("MINI_APP_URL", "").split()).rstrip("/")
+# Telegram faqat HTTPS havolani qabul qiladi: https:// yozilmagan yoki http:// bo‘lsa, o‘zi to‘g‘rilanadi.
+if MINI_APP_URL.startswith("http://"):
+    MINI_APP_URL = "https://" + MINI_APP_URL[len("http://"):]
+elif MINI_APP_URL and not MINI_APP_URL.startswith("https://"):
+    MINI_APP_URL = "https://" + MINI_APP_URL
 
 MIN_TOPUP = _int_env("MIN_TOPUP", 3000)
 MAX_TOPUP = _int_env("MAX_TOPUP", 50_000_000)
