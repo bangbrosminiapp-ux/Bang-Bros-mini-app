@@ -353,6 +353,13 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
             log.exception("Mini App bannerini yuklashda xato")
             raise HTTPException(status_code=502, detail="Banner yuklanmadi.")
 
+    @app.get("/api/banner/button")
+    async def banner_button(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        text, url = await db.setting("miniapp_banner_btn_text"), await db.setting("miniapp_banner_btn_url")
+        return {"text": text, "url": url} if text and url else {"text": "", "url": ""}
+
     # ---------------------------------------------------------------- referral
     async def referral_payload(identity, user):
         from handlers.user import REF_INTRO, REF_RULES  # botdagi matnlarning o‘zi
