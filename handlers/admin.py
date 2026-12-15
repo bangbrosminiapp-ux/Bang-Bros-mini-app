@@ -801,18 +801,93 @@ async def delete_confirm(c: types.CallbackQuery, state: FSMContext, db: Database
 # ===================================================================== SOZLAMALAR
 
 
+def banner_ask_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Ha", callback_data="bnr:yes"),
+         InlineKeyboardButton(text="Yo‘q", callback_data="bnr:no")],
+        [InlineKeyboardButton(text="Orqaga", callback_data="bnr:photo")]])
+
+
+def normalize_link(text: str) -> str | None:
+    """Tugma havolasini tekshiradi: http(s)://..., t.me/... yoki @username. Noto‘g‘ri bo‘lsa None."""
+    t = (text or "").strip()
+    if not t or " " in t or len(t) > 500:
+        return None
+    if t.startswith("@") and re.fullmatch(r"@[A-Za-z0-9_]{4,32}", t):
+        return f"https://t.me/{t[1:]}"
+    if re.match(r"(?i)^(t\.me|telegram\.me)/", t):
+        t = "https://" + t
+    return t if re.match(r"(?i)^https?://[^\s/]+\.[^\s/]+", t) else None
+
+
 @router.message(Settings.banner, F.photo)
 async def banner_save(m: types.Message, state: FSMContext, db: Database):
     if not await require(m, db, "edit"):
         return
-    await db.set_setting("miniapp_banner_file_id", m.photo[-1].file_id)
+    await state.update_data(banner_file=m.photo[-1].file_id)
+    await state.set_state(Settings.banner_ask)
     await delete_quietly(m)
-    await finish_prompt(m, state, "Banner muvaffaqiyatli qo‘shildi.", kb.settings())
+    await show_prompt(m, state, "Banner ustiga tugma qo‘shamizmi?", banner_ask_kb())
 
 
 @router.message(Settings.banner)
 async def banner_wrong_type(m: types.Message, state: FSMContext):
     await show_prompt(m, state, "Iltimos, bannerni rasm ko‘rinishida jo‘nating!", kb.back_kb("amenu:settings"))
+
+
+@router.callback_query(F.data.startswith("bnr:"))
+async def banner_flow(c: types.CallbackQuery, state: FSMContext, db: Database):
+    if not await require(c, db, "edit", alert=True):
+        return
+    action = c.data.split(":", 1)[1]
+    d = await state.get_data()
+    if not d.get("banner_file"):
+        return await c.answer("Seans tugagan. «Banner edit» orqali qaytadan boshlang.", show_alert=True)
+    if action == "photo":  # orqaga: rasm so‘rashga
+        await state.set_state(Settings.banner)
+        await show_prompt(c.message, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
+    elif action == "ask":  # orqaga: «tugma qo‘shamizmi?» ga
+        await state.set_state(Settings.banner_ask)
+        await show_prompt(c.message, state, "Banner ustiga tugma qo‘shamizmi?", banner_ask_kb())
+    elif action == "yes":
+        await state.set_state(Settings.banner_text)
+        await show_prompt(c.message, state, "Tugma nomini yozing!", kb.back_kb("bnr:ask"))
+    elif action == "no":  # faqat banner; eski tugma bo‘lsa olib tashlanadi
+        await db.set_setting("miniapp_banner_file_id", d["banner_file"])
+        await db.set_setting("miniapp_banner_btn_text", "")
+        await db.set_setting("miniapp_banner_btn_url", "")
+        await finish_prompt(c.message, state, "Banner muvaffaqiyatli qo‘shildi.", kb.settings())
+    elif action == "text":  # orqaga: tugma nomiga
+        await state.set_state(Settings.banner_text)
+        await show_prompt(c.message, state, "Tugma nomini yozing!", kb.back_kb("bnr:ask"))
+    await c.answer()
+
+
+@router.message(Settings.banner_text)
+async def banner_button_text(m: types.Message, state: FSMContext):
+    text = " ".join((m.text or "").split())
+    if not 1 <= len(text) <= 30:
+        return await show_prompt(m, state, "Tugma nomini 30 belgigacha, matn ko‘rinishida yozing!", kb.back_kb("bnr:ask"))
+    await state.update_data(banner_btn_text=text)
+    await state.set_state(Settings.banner_url)
+    await delete_quietly(m)
+    await show_prompt(m, state, "Tugma uchun havolani yuboring!", kb.back_kb("bnr:text"))
+
+
+@router.message(Settings.banner_url)
+async def banner_button_url(m: types.Message, state: FSMContext, db: Database):
+    d = await state.get_data()
+    url = normalize_link(m.text or "")
+    if not url:
+        return await show_prompt(m, state, "Havola noto‘g‘ri. https://... yoki t.me/... ko‘rinishida yuboring!",
+                                 kb.back_kb("bnr:text"))
+    if not (d.get("banner_file") and d.get("banner_btn_text")):
+        return await finish_prompt(m, state, "Seans tugagan. «Banner edit» orqali qaytadan boshlang.", kb.settings())
+    await db.set_setting("miniapp_banner_file_id", d["banner_file"])
+    await db.set_setting("miniapp_banner_btn_text", d["banner_btn_text"])
+    await db.set_setting("miniapp_banner_btn_url", url)
+    await delete_quietly(m)
+    await finish_prompt(m, state, "Banner va tugma muvaffaqiyatli qo‘shildi.", kb.settings())
 
 
 @router.message(Settings.card)
