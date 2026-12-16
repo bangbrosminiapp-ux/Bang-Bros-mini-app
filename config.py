@@ -32,6 +32,11 @@ if MINI_APP_URL.startswith("http://"):
     MINI_APP_URL = "https://" + MINI_APP_URL[len("http://"):]
 elif MINI_APP_URL and not MINI_APP_URL.startswith("https://"):
     MINI_APP_URL = "https://" + MINI_APP_URL
+# Telegram WebView eski index.html ni keshda ushlab qolmasligi uchun kirish havolasiga versiya qo‘shiladi.
+# Dizayn/kod o‘zgargan har safar shu raqamni oshiring.
+MINI_APP_VERSION = "13"
+if MINI_APP_URL and "?" not in MINI_APP_URL:
+    MINI_APP_URL = f"{MINI_APP_URL}/?v={MINI_APP_VERSION}"
 
 MIN_TOPUP = _int_env("MIN_TOPUP", 3000)
 MAX_TOPUP = _int_env("MAX_TOPUP", 50_000_000)
