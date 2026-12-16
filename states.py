@@ -2,6 +2,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 
 class AddVideo(StatesGroup):
+    kind = State()
     cover = State()
     caption = State()
     description = State()

@@ -70,6 +70,7 @@ MIGRATIONS = [
     ("channels", "title", "TEXT"),
     ("users", "vip_notified", "TEXT"),  # qaysi vip_until uchun eslatma yuborilgan
     ("videos", "description", "TEXT"),  # video tavsifi (Mini App)
+    ("videos", "is_paid", "INTEGER DEFAULT 1"),  # 1 = pullik (faqat VIP), 0 = bepul (hamma uchun)
     ("users", "vip_notify_hours", "INTEGER"),  # tugashidan necha soat oldin eslatish (1 yoki 24)
 ]
 
@@ -230,6 +231,9 @@ class Database:
                 added += cur.rowcount
         return added
 
+    async def set_video_paid(self, vid, paid: bool):
+        await self._exec("UPDATE videos SET is_paid=? WHERE id=?", (1 if paid else 0, vid))
+
     async def set_video_description(self, vid, text):
         await self._exec("UPDATE videos SET description=? WHERE id=?", (text, vid))
 
@@ -342,11 +346,11 @@ class Database:
 
     # ----------------------------------------------------------------- videos
     async def create_video(self, cover, caption, teaser, channel_id, qualities: dict,
-                           description: str = "", model_ids=()) -> int:
+                           description: str = "", model_ids=(), is_paid: bool = True) -> int:
         async with self.tx() as c:
             cur = await c.execute(
-                "INSERT INTO videos(cover_id,caption,teaser_id,channel_id,description) VALUES(?,?,?,?,?)",
-                (cover, caption, teaser, channel_id, description or ""))
+                "INSERT INTO videos(cover_id,caption,teaser_id,channel_id,description,is_paid) VALUES(?,?,?,?,?,?)",
+                (cover, caption, teaser, channel_id, description or "", 1 if is_paid else 0))
             vid = cur.lastrowid
             for q, f in qualities.items():
                 await c.execute("INSERT OR REPLACE INTO qualities(video_id,quality,file_id) VALUES(?,?,?)",
@@ -397,7 +401,7 @@ class Database:
 
     # ---------------------------------------------------- Mini App: video ro‘yxatlari
     _VIDEO_COLS = (
-        "v.id,v.caption,v.description,v.created_at,v.teaser_id,v.cover_id,"
+        "v.id,v.caption,v.description,v.created_at,v.teaser_id,v.cover_id,v.is_paid,"
         "(SELECT COUNT(*) FROM views vw WHERE vw.video_id=v.id) AS views,"
         "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=1) AS likes,"
         "(SELECT COUNT(*) FROM votes vt WHERE vt.video_id=v.id AND vt.vote=-1) AS dislikes,"
@@ -409,7 +413,7 @@ class Database:
         return f"%{esc}%"
 
     async def list_videos(self, order="new", limit=20, offset=0, q="", model_id=None,
-                          saved_by=None, min_likes=0):
+                          saved_by=None, min_likes=0, paid=None):
         """Videolar ro‘yxati (yangi / eng ko‘p like / saqlanganlar / madel bo‘yicha). (qatorlar, jami)"""
         joins, where, args = "", ["1=1"], []
         if model_id:
@@ -424,6 +428,9 @@ class Database:
         if term:
             where.append("LOWER(v.caption) LIKE ? ESCAPE '\\'")
             args.append(self._like_arg(term))
+        if paid is not None:
+            where.append("COALESCE(v.is_paid,1)=?")
+            args.append(1 if paid else 0)
         if min_likes:
             where.append("(SELECT COUNT(*) FROM votes vt2 WHERE vt2.video_id=v.id AND vt2.vote=1)>=?")
             args.append(int(min_likes))

@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, Up
 from fastapi.staticfiles import StaticFiles
 from aiogram.types import BufferedInputFile
 import keyboards as kb
-from config import ADMIN_ID, MIN_TOPUP, MAX_TOPUP, MAX_PENDING_TOPUPS
+from config import ADMIN_ID, CHANNEL_URL, MIN_TOPUP, MAX_TOPUP, MAX_PENDING_TOPUPS
 
 from access import subscribed
 from timeutil import fmt_local, parse
@@ -60,6 +60,7 @@ def video_item(r) -> dict:
         "likes": int(r["likes"] or 0),
         "dislikes": int(r["dislikes"] or 0),
         "quality_count": int(r["quality_count"] or 0),
+        "is_paid": r["is_paid"] != 0,
         "has_cover": bool(r["cover_id"]),
         "has_preview": bool(r["teaser_id"]),
     }
@@ -178,14 +179,17 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         await require_subscription(identity["id"])
         new_rows, _ = await db.list_videos(order="new", limit=5)
         top_rows, _ = await db.list_videos(order="top", limit=5, min_likes=1)
+        free_rows, _ = await db.list_videos(order="new", limit=5, paid=False)
         model_rows, _ = await db.list_models(limit=10, newest=True)
         return {"new": [video_item(r) for r in new_rows],
                 "top": [video_item(r) for r in top_rows],
+                "free": [video_item(r) for r in free_rows],
                 "models": [model_item(r) for r in model_rows]}
 
     @app.get("/api/videos")
     async def videos(q: str = Query(default="", max_length=100),
                      sort: str = Query(default="new", max_length=10),
+                     kind: str = Query(default="", max_length=10),
                      model_id: Optional[int] = Query(default=None, ge=1),
                      limit: int = Query(default=30, ge=1, le=50),
                      offset: int = Query(default=0, ge=0, le=100_000),
@@ -193,7 +197,8 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         identity, _ = auth
         await require_subscription(identity["id"])
         rows, total = await db.list_videos(order="top" if sort == "top" else "new", limit=limit, offset=offset,
-                                           q=q, model_id=model_id, min_likes=1 if sort == "top" else 0)
+                                           q=q, model_id=model_id, min_likes=1 if sort == "top" else 0,
+                                           paid={"paid": True, "free": False}.get(kind))
         return {"items": [video_item(r) for r in rows], "total": total, "offset": offset, "limit": limit}
 
     @app.get("/api/saved")
@@ -231,6 +236,7 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
             "qualities": [q["quality"] for q in qualities],
             "models": [model_item(m) for m in models],
             "has_preview": bool(v["teaser_id"]),
+            "is_paid": v["is_paid"] != 0,
             "has_cover": bool(v["cover_id"]),
             "bot_username": app.state.bot_username,
             "telegram_url": (f"https://t.me/{app.state.bot_username}?start=video_{video_id}"
@@ -352,6 +358,31 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         except Exception:
             log.exception("Mini App bannerini yuklashda xato")
             raise HTTPException(status_code=502, detail="Banner yuklanmadi.")
+
+    @app.get("/api/about")
+    async def about_info(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        kind, file_id = await db.setting("info_type"), await db.setting("info_file_id")
+        caption = await db.setting("info_caption")
+        has_media = kind in ("photo", "video") and bool(file_id)
+        text = caption or await db.setting("bot_info") or "Bot haqida ma’lumot hozircha kiritilmagan."
+        return {"kind": kind if has_media else "text", "text": text, "channel_url": CHANNEL_URL}
+
+    @app.get("/api/about/media")
+    async def about_media(auth=Depends(current_user)):
+        identity, _ = auth
+        await require_subscription(identity["id"])
+        kind, file_id = await db.setting("info_type"), await db.setting("info_file_id")
+        if kind not in ("photo", "video") or not file_id:
+            raise HTTPException(status_code=404, detail="Media yo‘q.")
+        try:
+            return Response(content=await fetch_file(file_id),
+                            media_type="image/jpeg" if kind == "photo" else "video/mp4",
+                            headers={"Cache-Control": "private, max-age=300"})
+        except Exception:
+            log.exception("Bot haqida mediasini yuklashda xato")
+            raise HTTPException(status_code=502, detail="Media yuklanmadi.")
 
     @app.get("/api/banner/button")
     async def banner_button(auth=Depends(current_user)):
