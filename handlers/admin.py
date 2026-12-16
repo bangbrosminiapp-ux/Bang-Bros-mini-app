@@ -142,8 +142,11 @@ async def edit_banner(m, state, db):
 
 
 async def start_add_video(m, state, db):
-    await state.set_state(AddVideo.cover)
-    await show_prompt(m, state, "Post uchun rasm jo‘nating!", kb.back_kb("amenu:desk"))
+    await state.set_state(AddVideo.kind)
+    await show_prompt(m, state, "Qanaqa video qo‘shamiz?", InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Pullik", callback_data="vkind:paid"),
+         InlineKeyboardButton(text="Bepul", callback_data="vkind:free")],
+        [InlineKeyboardButton(text="Orqaga", callback_data="amenu:desk")]]))
 
 
 async def start_delete_video(m, state, db):
@@ -334,7 +337,12 @@ def edit_video_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Madel qo‘shish", callback_data="evid:model"),
          InlineKeyboardButton(text="Tavsif qo‘shish", callback_data="evid:desc")],
+        [InlineKeyboardButton(text="Turini o‘zgartirish", callback_data="evid:kind")],
         [InlineKeyboardButton(text="Orqaga", callback_data="evid:back")]])
+
+
+def video_kind_label(v) -> str:
+    return "Bepul" if v["is_paid"] == 0 else "Pullik"
 
 
 def edit_video_models_kb(has_models: bool) -> InlineKeyboardMarkup:
@@ -365,7 +373,8 @@ async def edit_video_link(m: types.Message, state: FSMContext, db: Database):
     if not v:
         return await show_prompt(m, state, "Video topilmadi. Havolani to‘g‘ri jo‘nating!", kb.back_kb("evid:exit"))
     await state.update_data(edit_vid=v["id"])
-    await show_prompt(m, state, f"Video №{v['id']}: {v['caption'] or 'Nomsiz'}\n\nNima qo‘shamiz?", edit_video_menu_kb())
+    await show_prompt(m, state, f"Video №{v['id']}: {v['caption'] or 'Nomsiz'}\nTuri: {video_kind_label(v)}\n\nNima qo‘shamiz?",
+                      edit_video_menu_kb())
 
 
 async def _edit_vid(c, state, db):
@@ -395,8 +404,16 @@ async def edit_video_action(c: types.CallbackQuery, state: FSMContext, db: Datab
     v = await db.video(vid)
     if action == "menu":
         await state.set_state(EditVideo.link)
-        await show_prompt(c.message, state, f"Video №{vid}: {v['caption'] or 'Nomsiz'}\n\nNima qo‘shamiz?",
+        await show_prompt(c.message, state,
+                          f"Video №{vid}: {v['caption'] or 'Nomsiz'}\nTuri: {video_kind_label(v)}\n\nNima qo‘shamiz?",
                           edit_video_menu_kb())
+    elif action == "kind":
+        await db.set_video_paid(vid, v["is_paid"] == 0)  # pullik ⇄ bepul
+        v = await db.video(vid)
+        await state.set_state(EditVideo.link)
+        await show_prompt(c.message, state,
+                          f"Video turi o‘zgartirildi.\n\nVideo №{vid}: {v['caption'] or 'Nomsiz'}\nTuri: {video_kind_label(v)}\n\n"
+                          "Yana nima qilamiz?", edit_video_menu_kb())
     elif action == "model":
         await state.update_data(edit_model_ids=[], edit_model_names=[])
         await state.set_state(EditVideo.models)
@@ -473,6 +490,14 @@ def quality_kb(remaining, with_done=False):
         rows.append([InlineKeyboardButton(text="Bo‘ldi", callback_data="addq:done")])
     rows.append([InlineKeyboardButton(text="Orqaga", callback_data="amenu:desk")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(AddVideo.kind, F.data.in_({"vkind:paid", "vkind:free"}))
+async def add_video_kind(c: types.CallbackQuery, state: FSMContext):
+    await state.update_data(is_paid=c.data == "vkind:paid")
+    await state.set_state(AddVideo.cover)
+    await show_prompt(c.message, state, "Post uchun rasm jo‘nating!", kb.back_kb("amenu:desk"))
+    await c.answer()
 
 
 @router.message(AddVideo.cover, F.photo)
@@ -622,8 +647,9 @@ async def video_models_done(c: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "video_cancel")
 async def video_cancel(c: types.CallbackQuery, state: FSMContext):
+    is_paid = (await state.get_data()).get("is_paid", True)
     await state.clear()
-    await state.update_data(prompt_id=c.message.message_id, prompt_chat_id=c.message.chat.id,
+    await state.update_data(is_paid=is_paid, prompt_id=c.message.message_id, prompt_chat_id=c.message.chat.id,
                             ui_message_id=c.message.message_id, ui_chat_id=c.message.chat.id)
     await state.set_state(AddVideo.cover)
     await c.message.edit_text("Yangi video qo‘shish boshlandi. Post uchun rasm jo‘nating!")
@@ -642,7 +668,7 @@ async def video_save(c: types.CallbackQuery, state: FSMContext, db: Database, bo
     channel = special["channel_id"]
     me = await bot.me()
     vid = await db.create_video(d["cover"], d["caption"], d["teaser"], channel, d["qualities"],
-                                d.get("description", ""), d.get("model_ids", []))
+                                d.get("description", ""), d.get("model_ids", []), d.get("is_paid", True))
     caption = (f"{esc(d['caption'])}\n\nYoqimli tomosha tilaymiz! Kanalimizdan uzoqlashmang: "
                f'<a href="{esc(CHANNEL_URL)}">Bang Bros</a>')
     markup = InlineKeyboardMarkup(inline_keyboard=[

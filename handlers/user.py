@@ -134,14 +134,26 @@ async def notify_new_user(bot, user, referrer=None):
     await safe_call(lambda: bot.send_message(ADMIN_ID, text))
 
 
-async def deliver_teaser(m, db, vid):
+def is_paid(v) -> bool:
+    """Eski videolar (is_paid yo‘q/NULL) pullik hisoblanadi."""
+    return v["is_paid"] != 0
+
+
+async def can_watch_full(db, uid, v) -> bool:
+    """Bepul videoni hamma, pullikni faqat VIP obunachilar to‘liq ko‘ra oladi."""
+    return (not is_paid(v)) or await db.vip(uid)
+
+
+async def deliver_teaser(m, db, vid, quality: str | None = None):
+    """Avval HAR DOIM qisqa video yuboriladi (pullik ham, bepul ham); to‘liq video tugma bosilganda ketadi."""
     v = await db.video(vid)
     if not v:
         return await m.answer(VIDEO_GONE)
+    data = f"full:{vid}:{quality}" if quality else f"full:{vid}"
     return await m.answer_video(
         v["teaser_id"], caption=v["caption"], protect_content=True,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="To‘liq video", callback_data=f"full:{vid}"),
+            InlineKeyboardButton(text="To‘liq video", callback_data=data),
             InlineKeyboardButton(text="Orqaga", callback_data="umenu:home"),
         ]]))
 
@@ -242,16 +254,8 @@ async def start(m: types.Message, command: CommandObject, db: Database, bot: Bot
     if video_id is not None:
         if old_ui_id:
             await safe_call(lambda: bot.delete_message(old_ui_chat, old_ui_id))
-        msg = None
-        wanted = parse_start_quality(command.args)
-        if wanted and await db.vip(uid):  # Mini App’da sifat tanlangan: VIP bo‘lsa to‘g‘ridan-to‘g‘ri yuboramiz
-            v = await db.video(video_id)
-            chosen = next((r for r in await db.qualities(video_id) if r["quality"] == wanted), None) if v else None
-            if v and chosen:
-                await db.count_view(uid, video_id)
-                msg = await send_full_video(m, db, v, chosen, video_id)
-        if msg is None:
-            msg = await deliver_teaser(m, db, video_id)
+        # Mini App’da sifat tanlangan bo‘lsa ham avval qisqa video yuboriladi; sifat «To‘liq video» tugmasida saqlanadi
+        msg = await deliver_teaser(m, db, video_id, parse_start_quality(command.args))
         if msg:
             await state.update_data(ui_message_id=msg.message_id, ui_chat_id=msg.chat.id)
         return msg
@@ -289,16 +293,19 @@ async def noop(call: types.CallbackQuery):
 async def full(call: types.CallbackQuery, db: Database, bot: Bot, state: FSMContext):
     if not await guard_call(call, db, bot):
         return
-    vid = int(call.data.split(":")[1])
-    if not await db.vip(call.from_user.id):
-        return await call.answer(
-            "Afsuski, hozircha ushbu videoning to‘liq versiyasini ko‘ra olmaysiz. "
-            "To‘liq videolarni tomosha qilish uchun VIP obuna xarid qilishingiz kerak!", show_alert=True)
+    parts = call.data.split(":")
+    vid = int(parts[1])
+    wanted = parts[2] if len(parts) > 2 else None
     v, qs = await db.video(vid), await db.qualities(vid)
     if not v or not qs:
         return await call.answer(VIDEO_GONE, show_alert=True)
+    if not await can_watch_full(db, call.from_user.id, v):
+        return await call.answer(
+            "Afsuski, hozircha ushbu videoning to‘liq versiyasini ko‘ra olmaysiz. "
+            "To‘liq videolarni tomosha qilish uchun VIP obuna xarid qilishingiz kerak!", show_alert=True)
+    chosen = next((r for r in qs if r["quality"] == wanted), None) or qs[0]
     await db.count_view(call.from_user.id, vid)
-    msg = await send_full_video(call.message, db, v, qs[0], vid)
+    msg = await send_full_video(call.message, db, v, chosen, vid)
     await delete_quietly(call.message)
     await state.update_data(ui_message_id=msg.message_id, ui_chat_id=msg.chat.id)
     await call.answer()
@@ -308,12 +315,12 @@ async def full(call: types.CallbackQuery, db: Database, bot: Bot, state: FSMCont
 async def change(call: types.CallbackQuery, db: Database, bot: Bot):
     if not await guard_call(call, db, bot):
         return
-    if not await db.vip(call.from_user.id):
-        return await call.answer(VIP_REQUIRED, show_alert=True)
     vid = int(call.data.split(":")[1])
-    qs = await db.qualities(vid)
-    if not await db.video(vid) or not qs:
+    v0, qs = await db.video(vid), await db.qualities(vid)
+    if not v0 or not qs:
         return await call.answer(VIDEO_GONE, show_alert=True)
+    if not await can_watch_full(db, call.from_user.id, v0):
+        return await call.answer(VIP_REQUIRED, show_alert=True)
     rows = [(r["quality"], f"quality:{vid}:{r['quality']}") for r in qs] + [("Orqaga", f"changeback:{vid}")]
     await call.message.edit_reply_markup(reply_markup=rows_kb(rows))  # yangi xabar chiqmaydi
     await call.answer("Kerakli sifatni tanlang!")
@@ -334,14 +341,14 @@ async def change_back(call: types.CallbackQuery):
 async def quality(call: types.CallbackQuery, db: Database, bot: Bot, state: FSMContext):
     if not await guard_call(call, db, bot):
         return
-    if not await db.vip(call.from_user.id):
-        return await call.answer(VIP_REQUIRED, show_alert=True)
     _, raw_vid, q = call.data.split(":", 2)
     vid = int(raw_vid)
     v = await db.video(vid)
     if not v:
         await call.answer(VIDEO_GONE, show_alert=True)
         return await delete_quietly(call.message)
+    if not await can_watch_full(db, call.from_user.id, v):
+        return await call.answer(VIP_REQUIRED, show_alert=True)
     chosen = next((r for r in await db.qualities(vid) if r["quality"] == q), None)
     if not chosen:
         return await call.answer("Bu sifat mavjud emas.", show_alert=True)
