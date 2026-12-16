@@ -138,7 +138,7 @@ async def edit_banner(m, state, db):
     if not await require(m, db, "edit"):
         return
     await state.set_state(Settings.banner)
-    await show_prompt(m, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
+    await show_prompt(m, state, "Qo‘ymoqchi bo‘lgan bannerni (rasm yoki GIF) jo‘nating!", kb.back_kb("amenu:settings"))
 
 
 async def start_add_video(m, state, db):
@@ -820,11 +820,26 @@ def normalize_link(text: str) -> str | None:
     return t if re.match(r"(?i)^https?://[^\s/]+\.[^\s/]+", t) else None
 
 
-@router.message(Settings.banner, F.photo)
+BANNER_MAX_BYTES = 20 * 1024 * 1024  # Telegram bot yuklab olishi mumkin bo‘lgan eng katta hajm
+
+
+@router.message(Settings.banner, F.photo | F.animation | F.video | (F.document & (F.document.mime_type == "image/gif")))
 async def banner_save(m: types.Message, state: FSMContext, db: Database):
+    """Banner: rasm yoki GIF (Telegram GIFni mp4 animatsiya qilib yuboradi) yoki qisqa video."""
     if not await require(m, db, "edit"):
         return
-    await state.update_data(banner_file=m.photo[-1].file_id)
+    if m.photo:
+        file_id, size, mime = m.photo[-1].file_id, m.photo[-1].file_size, "image/jpeg"
+    elif m.animation:
+        file_id, size, mime = m.animation.file_id, m.animation.file_size, m.animation.mime_type or "video/mp4"
+    elif m.video:
+        file_id, size, mime = m.video.file_id, m.video.file_size, m.video.mime_type or "video/mp4"
+    else:
+        file_id, size, mime = m.document.file_id, m.document.file_size, "image/gif"
+    if size and size > BANNER_MAX_BYTES:
+        return await show_prompt(m, state, "Fayl juda katta (20 MB dan oshmasin). Kichikroq banner jo‘nating!",
+                                 kb.back_kb("amenu:settings"))
+    await state.update_data(banner_file=file_id, banner_mime=mime)
     await state.set_state(Settings.banner_ask)
     await delete_quietly(m)
     await show_prompt(m, state, "Banner ustiga tugma qo‘shamizmi?", banner_ask_kb())
@@ -832,7 +847,7 @@ async def banner_save(m: types.Message, state: FSMContext, db: Database):
 
 @router.message(Settings.banner)
 async def banner_wrong_type(m: types.Message, state: FSMContext):
-    await show_prompt(m, state, "Iltimos, bannerni rasm ko‘rinishida jo‘nating!", kb.back_kb("amenu:settings"))
+    await show_prompt(m, state, "Iltimos, bannerni rasm yoki GIF ko‘rinishida jo‘nating!", kb.back_kb("amenu:settings"))
 
 
 @router.callback_query(F.data.startswith("bnr:"))
@@ -845,7 +860,7 @@ async def banner_flow(c: types.CallbackQuery, state: FSMContext, db: Database):
         return await c.answer("Seans tugagan. «Banner edit» orqali qaytadan boshlang.", show_alert=True)
     if action == "photo":  # orqaga: rasm so‘rashga
         await state.set_state(Settings.banner)
-        await show_prompt(c.message, state, "Qo‘ymoqchi bo‘lgan bannerni jo‘nating!", kb.back_kb("amenu:settings"))
+        await show_prompt(c.message, state, "Qo‘ymoqchi bo‘lgan bannerni (rasm yoki GIF) jo‘nating!", kb.back_kb("amenu:settings"))
     elif action == "ask":  # orqaga: «tugma qo‘shamizmi?» ga
         await state.set_state(Settings.banner_ask)
         await show_prompt(c.message, state, "Banner ustiga tugma qo‘shamizmi?", banner_ask_kb())
@@ -854,6 +869,7 @@ async def banner_flow(c: types.CallbackQuery, state: FSMContext, db: Database):
         await show_prompt(c.message, state, "Tugma nomini yozing!", kb.back_kb("bnr:ask"))
     elif action == "no":  # faqat banner; eski tugma bo‘lsa olib tashlanadi
         await db.set_setting("miniapp_banner_file_id", d["banner_file"])
+        await db.set_setting("miniapp_banner_mime", d.get("banner_mime") or "image/jpeg")
         await db.set_setting("miniapp_banner_btn_text", "")
         await db.set_setting("miniapp_banner_btn_url", "")
         await finish_prompt(c.message, state, "Banner muvaffaqiyatli qo‘shildi.", kb.settings())
@@ -884,6 +900,7 @@ async def banner_button_url(m: types.Message, state: FSMContext, db: Database):
     if not (d.get("banner_file") and d.get("banner_btn_text")):
         return await finish_prompt(m, state, "Seans tugagan. «Banner edit» orqali qaytadan boshlang.", kb.settings())
     await db.set_setting("miniapp_banner_file_id", d["banner_file"])
+    await db.set_setting("miniapp_banner_mime", d.get("banner_mime") or "image/jpeg")
     await db.set_setting("miniapp_banner_btn_text", d["banner_btn_text"])
     await db.set_setting("miniapp_banner_btn_url", url)
     await delete_quietly(m)
