@@ -82,7 +82,7 @@ function hideGate() { $('sub-gate').classList.add('hidden'); }
 function posterVideo(v) {
   return `<article class="poster" data-video="${v.id}"><div class="poster-ph">B</div>`
     + (v.has_cover ? `<img class="poster-img" data-src="${coverPath(v.id)}" alt="">` : '')
-    + (v.quality_count ? '<span class="vip-tag">♛ VIP</span>' : '')
+    + `<span class="kind-tag ${v.is_paid ? 'paid' : 'free'}">${v.is_paid ? 'Pullik' : 'Bepul'}</span>`
     + `<div class="poster-shade"></div><div class="poster-info"><h3>${esc(v.title)}</h3>`
     + `<div class="poster-meta"><span>♥ ${fmt(v.likes)}</span><span>◉ ${fmt(v.views)}</span></div></div></article>`;
 }
@@ -125,7 +125,7 @@ function makeList(host, { load, render, empty = 'Hozircha ma’lumot yo‘q.', c
 
 /* ---------------- ichki oynalar (stack) */
 function syncBack() {
-  if (state.stack.length) tg?.BackButton?.show(); else tg?.BackButton?.hide();
+  if (state.stack.length || SUB_PAGES.includes(state.page)) tg?.BackButton?.show(); else tg?.BackButton?.hide();
   document.body.classList.toggle('sv-open', state.stack.length > 0);
 }
 function pushView(build) {
@@ -146,18 +146,19 @@ function popView() {
   syncBack();
 }
 function clearViews() { while (state.stack.length) popView(); }
-tg?.BackButton?.onClick(popView);
+tg?.BackButton?.onClick(() => { if (state.stack.length) popView(); else if (SUB_PAGES.includes(state.page)) setPage('profile'); });
 
 function openMore(kind) {
   if (kind === 'models') return modelsView();
+  if (kind === 'free') return videosView('new', 'Bepul videolar', 'free');
   videosView(kind === 'top' ? 'top' : 'new', kind === 'top' ? 'Eng ko‘p like olganlar' : 'Yangi videolar');
 }
-function videosView(sort, title) {
+function videosView(sort, title, kind = '') {
   pushView(el => {
     el.innerHTML = `<div class="sv-bar">${backBtn()}<h2>${esc(title)}</h2></div><div class="list-host" style="padding-top:16px"></div>`;
     const list = makeList(el.querySelector('.list-host'), {
       root: $('subview'), render: posterVideo, empty: 'Hozircha videolar mavjud emas.',
-      load: off => api(`/api/videos?sort=${sort}&limit=20&offset=${off}`)
+      load: off => api(`/api/videos?sort=${sort}&kind=${kind}&limit=20&offset=${off}`)
     });
     list.reset(); return list.destroy;
   });
@@ -230,7 +231,7 @@ async function renderVideo(el, id) {
   el.innerHTML = '<div class="vd-hero"><button class="round-back" data-back aria-label="Chiqish"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>'
     + '<div class="poster-ph">B</div>' + (v.has_cover ? `<img class="poster-img" data-src="${coverPath(v.id)}" alt="">` : '')
     + '<div class="vd-fade"></div></div><div class="vd-body">'
-    + `<h1 class="vd-title">${esc(v.title)}</h1><div class="vd-stats"><span>◉ ${fmt(v.views)} ko‘rish</span></div>`
+    + `<h1 class="vd-title">${esc(v.title)}</h1><div class="vd-stats"><span>◉ ${fmt(v.views)} ko‘rish</span><span class="kind-pill ${v.is_paid ? 'paid' : 'free'}">${v.is_paid ? 'Pullik' : 'Bepul'}</span></div>`
     + '<div class="watch-row"><button class="btn-watch" data-watch>▶ Ko‘rish</button>'
     + (v.qualities.length ? `<div class="q-wrap"><button class="q-btn" data-qtoggle aria-haspopup="listbox" aria-expanded="false"><span data-qlabel>${esc(v.qualities[0])}</span>`
       + (v.qualities.length > 1 ? '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>' : '') + '</button>'
@@ -297,6 +298,7 @@ function onNavClick(e) {
 const SECTIONS = [
   { key: 'new', eyebrow: 'YANGI', title: 'Yangi qo‘shilgan videolar', card: posterVideo },
   { key: 'top', eyebrow: 'TOP', title: 'Eng ko‘p like olgan videolar', card: posterVideo },
+  { key: 'free', eyebrow: 'BEPUL', title: 'Bepul videolar', card: posterVideo },
   { key: 'models', eyebrow: 'MADELLAR', title: 'Aktyor va aktrisalar', card: posterModel }
 ];
 async function loadHome() {
@@ -419,18 +421,70 @@ function loadSaved() {
 }
 
 /* ---------------- sahifalar va pastki panel */
-const PAGES = ['home', 'topup', 'vip', 'saved', 'profile'];
+const PAGES = ['home', 'videos', 'saved', 'help', 'profile', 'topup', 'vip', 'referral', 'about'];
+const SUB_PAGES = ['topup', 'vip', 'referral', 'about'];  // Profil ichidagi oynalar
 function setPage(page) {
   clearViews(); state.page = page;
-  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  const navKey = SUB_PAGES.includes(page) ? 'profile' : page;
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === navKey));
   PAGES.forEach(p => $(p + '-page').classList.toggle('hidden', p !== page));
   window.scrollTo(0, 0);
   if (page === 'home' && Date.now() - state.homeAt > 30000) loadHome();
+  if (page === 'videos') loadVideosPage();
   if (page === 'topup') loadTopup().catch(showError);
   if (page === 'vip') loadVip().catch(showError);
   if (page === 'saved') loadSaved();
-  if (page === 'profile') { loadMe().catch(showError); loadReferral(); }
+  if (page === 'profile') loadMe().catch(showError);
+  if (page === 'referral') loadReferral();
+  if (page === 'about') loadAbout();
+  syncBack();
 }
+document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) setPage(g.dataset.goto); });
+
+/* ---------------- Videolar bo‘limi: Pullik / Bepul (3 ustunli ro‘yxat) */
+const vp = { kind: 'paid', list: null };
+function loadVideosPage() {
+  if (!vp.list) {
+    vp.list = makeList($('videos-host'), {
+      cls: 'model-grid', render: posterVideo, empty: 'Bu bo‘limda hozircha videolar yo‘q.',
+      load: off => api(`/api/videos?kind=${vp.kind}&sort=new&limit=30&offset=${off}`)
+    });
+  }
+  vp.list.reset();
+}
+$('videos-page').querySelector('.segmented').addEventListener('click', e => {
+  const b = e.target.closest('[data-k]'); if (!b || b.dataset.k === vp.kind) return;
+  vp.kind = b.dataset.k;
+  $('videos-page').querySelectorAll('.seg').forEach(s => s.classList.toggle('active', s === b));
+  loadVideosPage();
+});
+$('videos-host').addEventListener('click', e => { const v = e.target.closest('[data-video]'); if (v) openVideo(Number(v.dataset.video)); });
+
+/* ---------------- Bot haqida */
+async function blobUrl(path) {
+  const r = await fetch(path, { headers: authHeaders() });
+  if (!r.ok) throw new Error('media');
+  return URL.createObjectURL(await r.blob());
+}
+async function loadAbout() {
+  const host = $('about-body');
+  host.innerHTML = '<div class="loading">Yuklanmoqda...</div>';
+  try {
+    const d = await api('/api/about');
+    let media = '';
+    if (d.kind === 'photo' || d.kind === 'video') {
+      try {
+        const u = await blobUrl('/api/about/media');
+        media = d.kind === 'photo' ? `<img class="about-media" src="${u}" alt="">`
+          : `<video class="about-media" src="${u}" controls playsinline preload="metadata"></video>`;
+      } catch (_) {}
+    }
+    host.innerHTML = `<div class="panel about-card">${media}<p class="pre about-text">${esc(d.text)}</p>`
+      + (d.channel_url ? '<button class="primary-btn" data-channel>Kanalimiz</button>' : '') + '</div>';
+    const cb = host.querySelector('[data-channel]'); if (cb) cb.addEventListener('click', () => openLink(d.channel_url));
+  } catch (e) { host.innerHTML = '<div class="empty">Yuklab bo‘lmadi.</div>'; showError(e); }
+}
+
 document.querySelectorAll('.nav-item').forEach(b => b.addEventListener('click', () => setPage(b.dataset.page)));
 
 $('sub-channels').addEventListener('click', e => { const b = e.target.closest('[data-url]'); if (b) openLink(b.dataset.url); });
