@@ -309,6 +309,7 @@ async function loadBanner() {
     if (bt && bt.text && bt.url) {
       const b = document.createElement('button');
       b.id = 'banner-btn'; b.className = 'banner-btn'; b.textContent = bt.text;
+      Object.assign(b.style, { left: 'auto', right: '12px', bottom: '12px', top: 'auto', transform: 'none' });
       b.addEventListener('click', () => openLink(bt.url));
       $('banner-wrap').appendChild(b);
     }
