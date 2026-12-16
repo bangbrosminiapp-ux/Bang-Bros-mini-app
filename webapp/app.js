@@ -219,6 +219,7 @@ async function renderModel(el, entry, id) {
 
 function openVideo(id) { pushView(el => { renderVideo(el, id); }); }
 const ICON_SAVE = '<svg viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg>';
+const QUALITY_HINT = { '360p': 'Tez yuklanadi', '480p': 'Standart', '720p': 'HD', '1080p': 'Full HD' };
 async function renderVideo(el, id) {
   el.innerHTML = `<div class="sv-bar">${backBtn()}</div><div class="loading">Yuklanmoqda...</div>`;
   let v;
@@ -231,7 +232,10 @@ async function renderVideo(el, id) {
     + '<div class="vd-fade"></div></div><div class="vd-body">'
     + `<h1 class="vd-title">${esc(v.title)}</h1><div class="vd-stats"><span>◉ ${fmt(v.views)} ko‘rish</span></div>`
     + '<div class="watch-row"><button class="btn-watch" data-watch>▶ Ko‘rish</button>'
-    + (v.qualities.length ? `<select class="quality-select" aria-label="Sifat">${v.qualities.map(q => `<option value="${esc(q)}">${esc(q)}</option>`).join('')}</select>` : '')
+    + (v.qualities.length ? `<div class="q-wrap"><button class="q-btn" data-qtoggle aria-haspopup="listbox" aria-expanded="false"><span data-qlabel>${esc(v.qualities[0])}</span>`
+      + (v.qualities.length > 1 ? '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>' : '') + '</button>'
+      + (v.qualities.length > 1 ? '<div class="q-menu hidden" role="listbox">' + v.qualities.map((q, i) => `<button class="q-opt ${i === 0 ? 'on' : ''}" role="option" data-q="${esc(q)}"><b>${esc(q)}</b><small>${esc(QUALITY_HINT[q] || '')}</small>`
+        + '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>').join('') + '</div>' : '') + '</div>' : '')
     + '</div><div class="action-row">'
     + '<div class="vote-pill">'
     + `<button class="vp-btn ${v.my_vote === 1 ? 'on' : ''}" data-vote="1" aria-label="Yoqdi"><i>👍🏻</i><span>${fmt(v.likes)}</span></button>`
@@ -244,8 +248,19 @@ async function renderVideo(el, id) {
         + `</div><div class="cast-name">${esc(m.name)}</div></button>`).join('') + '</div>' : '')
     + '</div>';
   hydrate(el);
+  const qMenu = el.querySelector('.q-menu'), qBtn = el.querySelector('[data-qtoggle]');
+  if (qMenu) {
+    const setOpen = open => { qMenu.classList.toggle('hidden', !open); qBtn.setAttribute('aria-expanded', String(open)); qBtn.classList.toggle('open', open); };
+    qBtn.addEventListener('click', e => { e.stopPropagation(); setOpen(qMenu.classList.contains('hidden')); });
+    qMenu.addEventListener('click', e => {
+      const o = e.target.closest('.q-opt'); if (!o) return; e.stopPropagation();
+      qMenu.querySelectorAll('.q-opt').forEach(x => x.classList.toggle('on', x === o));
+      el.querySelector('[data-qlabel]').textContent = o.dataset.q; setOpen(false);
+    });
+    el.addEventListener('click', e => { if (!e.target.closest('.q-wrap')) setOpen(false); });
+  }
   el.querySelector('[data-watch]').addEventListener('click', () => {
-    const q = el.querySelector('.quality-select')?.value;
+    const q = el.querySelector('.q-opt.on')?.dataset.q || v.qualities[0];
     openBot(q ? `video_${v.id}_${q}` : `video_${v.id}`);
   });
   const saveBtn = el.querySelector('[data-save]');
