@@ -299,7 +299,12 @@ async function loadBanner() {
     const r = await fetch('/api/banner', { headers: authHeaders() });
     const old = $('banner-btn'); if (old) old.remove();
     if (!r.ok) return;
-    $('banner-image').src = URL.createObjectURL(await r.blob()); $('banner-wrap').classList.remove('hidden');
+    const blob = await r.blob(), isVideo = (blob.type || '').startsWith('video/');
+    const img = $('banner-image'), vid = $('banner-video'), url = URL.createObjectURL(blob);
+    img.classList.toggle('hidden', isVideo); vid.classList.toggle('hidden', !isVideo);
+    if (isVideo) { img.removeAttribute('src'); vid.src = url; vid.play().catch(() => {}); }
+    else { vid.removeAttribute('src'); img.src = url; }
+    $('banner-wrap').classList.remove('hidden');
     const bt = await api('/api/banner/button').catch(() => null);
     if (bt && bt.text && bt.url) {
       const b = document.createElement('button');
