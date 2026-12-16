@@ -493,5 +493,13 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
             url = "https://" + url
         return {"url": url if url.startswith(("https://", "http://", "tg://")) else ""}
 
-    app.mount("/", StaticFiles(directory=web_dir, html=True), name="miniapp")
+    class NoCacheStatic(StaticFiles):
+        """HTML/JS/CSS har safar tekshiriladi, shunda Telegram WebView eski dizaynni ushlab qolmaydi."""
+        async def get_response(self, path, scope):
+            resp = await super().get_response(path, scope)
+            if path in ("", ".", "index.html") or path.endswith((".js", ".css", ".html")):
+                resp.headers["Cache-Control"] = "no-cache"
+            return resp
+
+    app.mount("/", NoCacheStatic(directory=web_dir, html=True), name="miniapp")
     return app
