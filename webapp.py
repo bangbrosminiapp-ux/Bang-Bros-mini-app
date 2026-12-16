@@ -347,7 +347,7 @@ def create_app(bot, db, bot_token: str, web_dir: str = "webapp") -> FastAPI:
         if not file_id:
             raise HTTPException(status_code=404, detail="Banner hali qo‘yilmagan.")
         try:
-            return Response(content=await fetch_file(file_id), media_type="image/jpeg",
+            return Response(content=await fetch_file(file_id), media_type=await db.setting("miniapp_banner_mime") or "image/jpeg",
                             headers={"Cache-Control": "private, max-age=300"})
         except Exception:
             log.exception("Mini App bannerini yuklashda xato")
