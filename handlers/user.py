@@ -1,6 +1,7 @@
 """Oddiy foydalanuvchi bo‘limi."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 
@@ -83,6 +84,9 @@ async def welcome(m, bot, db, user=None, state=None, edit_message_id=None):
     text = (f"Salom, {user.first_name}! Bang Bros’ga xush kelibsiz!\n\n"
             "Videolarni tomosha qilish uchun maxsus kanalimizga kiring va o‘zingizga yoqqan videoni "
             "tanlab, «Videoni ko‘rish» tugmasini bosing!")
+    today = dt.date.today()
+    if today.month == 12 or (today.month == 1 and today.day <= 15):  # Yangi yil mavsumi
+        text += "\n\n🎄 Yangi yil bilan! Baxt va omad tilaymiz ❄️"
     special = await db.special_channel()
     rows = []
     if special:
